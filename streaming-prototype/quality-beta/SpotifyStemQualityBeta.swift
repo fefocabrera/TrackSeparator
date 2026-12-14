@@ -114,7 +114,6 @@ private final class FastCycleResult {
 }
 
 private final class SpotifyFilterEngine {
-    private let repo = ProcessInfo.processInfo.environment["TRACKSEPARATOR_ROOT"].map { URL(fileURLWithPath: $0) } ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Projects/TrackSeparator")
     private let controlLock = NSLock()
     private let resourceLock = NSRecursiveLock()
     private var gains: [Float] = [1, 1, 1, 1] // bass, vocals, other, drums
@@ -311,7 +310,8 @@ private final class SpotifyFilterEngine {
         guard let resources = Bundle.main.resourceURL else {
             throw BetaError.runtimeMissing("recursos de la aplicación")
         }
-        let python = repo.appendingPathComponent("stemgenrt/.venv-benchmark/bin/python")
+        let runtime = WorkerRuntime(resources: resources)
+        let python = runtime.python
         let script = resources.appendingPathComponent("separate_hybrid_xumx.py")
         let modelDir = resources.appendingPathComponent("models")
         guard FileManager.default.isExecutableFile(atPath: python.path),
@@ -323,10 +323,8 @@ private final class SpotifyFilterEngine {
         process.executableURL = python
         process.arguments = [script.path, "--model-dir", modelDir.path,
                              "--seconds", "\(seconds)", "--threads", "2", "--stream"] + (refined ? ["--refine"] : [])
-        process.currentDirectoryURL = repo
-        var environment = ProcessInfo.processInfo.environment
-        environment["DYLD_FRAMEWORK_PATH"] = repo.appendingPathComponent("stemgenrt/.runtime").path
-        environment["PYTHONHOME"] = repo.appendingPathComponent("stemgenrt/.runtime/Python.framework/Versions/3.12").path
+        process.currentDirectoryURL = resources
+        var environment = runtime.environment
         environment["OMP_NUM_THREADS"] = "2"
         environment["MKL_NUM_THREADS"] = "2"
         environment["OPENBLAS_NUM_THREADS"] = "1"

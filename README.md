@@ -88,7 +88,7 @@ Se creó `Spotify-Track-Preset/Spotify Stem Filter Track.als`: una pista importa
 
 ## Instalación interna en macOS
 
-La beta actual se compiló para Mac Intel con macOS 15 o posterior. Este repositorio contiene el código fuente. El DMG autocontenido para compartir en privado está pendiente.
+El DMG interno es para **Mac Intel con macOS 15 o posterior**. Incluye el entorno de ejecución y los modelos necesarios. Compartilo en privado para uso no comercial.
 
 1. Si recibiste un DMG, abrilo y arrastrá **Spotify Stem Filter** a **Aplicaciones**. Después intentá abrir la app desde esa carpeta.
 2. Si macOS bloquea la primera apertura, entrá a **Configuración del Sistema → Privacidad y seguridad** y elegí **Abrir de todos modos** para Spotify Stem Filter. Confirmá la apertura. macOS guarda la excepción para esa app. [Guía de Apple](https://support.apple.com/es-es/102445)
@@ -96,9 +96,11 @@ La beta actual se compiló para Mac Intel con macOS 15 o posterior. Este reposit
 
 La aprobación de apertura y el permiso de captura son dos pasos distintos. La app puede solicitar el permiso de captura una vez que macOS le permite arrancar.
 
+Para generar el DMG desde un checkout con las dependencias y modelos ya preparados, ejecutá `sh streaming-prototype/quality-beta/package-internal-dmg.sh`. El archivo se guarda en `streaming-prototype/quality-beta/output/`.
+
 ## Dependencias locales
 
-La aplicación para macOS busca el entorno de ejecución en `~/Projects/TrackSeparator`.
+La compilación de desarrollo busca el entorno de ejecución en `~/Projects/TrackSeparator`.
 Si el proyecto está en otra carpeta, se puede indicar su ruta con la variable
 `TRACKSEPARATOR_ROOT` al ejecutar la aplicación. Los modelos, los entornos de Python
 y los binarios compilados se preparan por separado.

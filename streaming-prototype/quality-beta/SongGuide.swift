@@ -1,5 +1,35 @@
 import AppKit
 
+struct WorkerRuntime {
+    let python: URL
+    let environment: [String: String]
+    let guideCache: URL
+
+    init(resources: URL) {
+        let bundle = Bundle.main.bundleURL
+        let frameworks = bundle.appendingPathComponent("Contents/Frameworks")
+        let localRoot = ProcessInfo.processInfo.environment["TRACKSEPARATOR_ROOT"]
+            .map { URL(fileURLWithPath: $0) } ??
+            FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Projects/TrackSeparator")
+        let bundledHome = frameworks.appendingPathComponent("Python.framework/Versions/3.12")
+        let bundledPython = bundledHome.appendingPathComponent("bin/python3.12")
+        let portable = FileManager.default.isExecutableFile(atPath: bundledPython.path)
+        let localFrameworks = localRoot.appendingPathComponent("stemgenrt/.runtime")
+        let pythonHome = portable ? bundledHome : localFrameworks.appendingPathComponent("Python.framework/Versions/3.12")
+        python = portable ? bundledPython : localRoot.appendingPathComponent("stemgenrt/.venv-benchmark/bin/python")
+        guideCache = (portable ? resources : localRoot.appendingPathComponent("streaming-prototype/models"))
+            .appendingPathComponent("guide-cache")
+
+        var env = ProcessInfo.processInfo.environment
+        env["PYTHONHOME"] = pythonHome.path
+        env["DYLD_FRAMEWORK_PATH"] = (portable ? frameworks : localFrameworks).path
+        env["PYTHONPATH"] = portable ? resources.path + ":" + resources.appendingPathComponent("python-packages").path : resources.path
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
+        env["PYTHONNOUSERSITE"] = "1"
+        environment = env
+    }
+}
+
 private struct Mark: Codable {
     let time: Double
     let text: String
@@ -71,16 +101,12 @@ private final class GuideSession {
 
     init(language:String, folder:URL, extended:Bool) throws {
         url = folder.appendingPathComponent("Guía "+ISO8601DateFormatter().string(from:Date()).replacingOccurrences(of:":",with:"-")+" "+UUID().uuidString.prefix(4)+".json")
-        let root = ProcessInfo.processInfo.environment["TRACKSEPARATOR_ROOT"].map { URL(fileURLWithPath: $0) } ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Projects/TrackSeparator")
         let resources = Bundle.main.resourceURL!
-        process.executableURL = root.appendingPathComponent("stemgenrt/.venv-benchmark/bin/python")
+        let runtime = WorkerRuntime(resources: resources)
+        process.executableURL = runtime.python
         process.arguments = [resources.appendingPathComponent("guide_worker.py").path,language] + (extended ? ["extended"] : [])
-        var env = ProcessInfo.processInfo.environment
-        env["PYTHONHOME"] = root.appendingPathComponent("stemgenrt/.runtime/Python.framework/Versions/3.12").path
-        env["DYLD_FRAMEWORK_PATH"] = root.appendingPathComponent("stemgenrt/.runtime").path
-        env["PYTHONPATH"] = resources.path
-        env["PYTHONDONTWRITEBYTECODE"] = "1"
-        env["XDG_CACHE_HOME"] = root.appendingPathComponent("streaming-prototype/models/guide-cache").path
+        var env = runtime.environment
+        env["XDG_CACHE_HOME"] = runtime.guideCache.path
         for key in ["OMP_NUM_THREADS","OPENBLAS_NUM_THREADS","VECLIB_MAXIMUM_THREADS"] { env[key]="1" }
         process.environment=env
         process.standardInput=input
