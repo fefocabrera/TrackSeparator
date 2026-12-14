@@ -8,10 +8,12 @@ metrics only; separated samples stay in memory and are discarded on exit.
 import argparse
 import hashlib
 import json
-import resource
 import sys
 import time
 from pathlib import Path
+
+if sys.platform != "win32":
+    import resource
 
 MODEL_SHA256 = "1f0cf2e927a63127ed38337b44a28cc1ce36124ceccf3f85c8b8cc9f1bd718a1"
 CAPTURE_RATE = 48_000
@@ -287,7 +289,8 @@ def main():
         "comparison_variants": variant_reports if args.emit_compare else None,
         "playback_rate_hz": CAPTURE_RATE if (args.emit_pcm or args.emit_compare) else None,
         "playback_frames": playback_frames if (args.emit_pcm or args.emit_compare) else None,
-        "peak_rss_mb": round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / (1024 * 1024), 1),
+        "peak_rss_mb": (round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / (1024 * 1024), 1)
+                        if sys.platform != "win32" else None),
         "note": "Single captured window, RAM only. No PCM or stems written to disk.",
     }
     print(json.dumps(report, indent=2), flush=True)

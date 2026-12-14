@@ -1,0 +1,6 @@
+numpy==1.26.4
+scipy==1.14.1
+onnx==1.19.1
+onnxruntime==1.23.2
+xumx-slicq-v2==1.0.0a2
+sounddevice==0.5.3

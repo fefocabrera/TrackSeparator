@@ -1,0 +1,41 @@
+name: Windows smoke test
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "windows/**"
+      - "streaming-prototype/quality-beta/separate_hybrid_xumx.py"
+      - ".github/workflows/windows-smoke.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          architecture: x64
+      - name: Install Windows dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu torch==2.5.1 torchaudio==2.5.1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pip install -r windows/requirements.txt
+      - name: Fetch the shared model
+        shell: pwsh
+        run: |
+          $dir = 'streaming-prototype/models'
+          New-Item -ItemType Directory -Force -Path $dir
+          $base = 'https://raw.githubusercontent.com/sevagh/xumx-sliCQ/v2/pretrained_model_realtime'
+          foreach ($name in 'xumx_slicq_v2.onnx', 'xumx_slicq_v2.json') {
+            curl.exe --fail --location --retry 2 "$base/$name" --output "$dir/$name"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+      - name: Load the model and separate a stereo sample
+        run: python windows/smoke.py

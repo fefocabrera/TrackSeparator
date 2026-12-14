@@ -30,3 +30,5 @@ streaming-prototype/*.optimization.json
 /stemkit/
 /stemgenrt/
 /streaming-prototype/vendor/
+
+/windows/models/
