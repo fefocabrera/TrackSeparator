@@ -1,0 +1,78 @@
+#!/bin/sh
+set -eu
+
+ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
+PROJECT="$ROOT/streaming-prototype/quality-beta"
+STEMS="$ROOT/streaming-prototype/vendor/stems.cpp"
+APP="$PROJECT/output/Spotify Stem Filter 3.2.10 Beta.app"
+CONTENTS="$APP/Contents"
+MACOS="$CONTENTS/MacOS"
+SDK=/Library/Developer/CommandLineTools/SDKs/MacOSX15.4.sdk
+SDK_CACHE="${TRACKSEPARATOR_SWIFT_CACHE:-/private/tmp/swift-module-cache}"
+
+mkdir -p "$MACOS" "$CONTENTS/Resources/models" "$CONTENTS/Frameworks" "$SDK_CACHE"
+cp "$ROOT/streaming-prototype/models/htdemucs/htdemucs-42M-v1.0-F16.gguf" \
+  "$CONTENTS/Resources/models/htdemucs-42M-v1.0-F16.gguf"
+cp "$ROOT/streaming-prototype/models/xumx_slicq_v2.onnx" \
+  "$CONTENTS/Resources/models/xumx_slicq_v2.onnx"
+cp "$ROOT/streaming-prototype/models/xumx_slicq_v2.json" \
+  "$CONTENTS/Resources/models/xumx_slicq_v2.json"
+mkdir -p "$CONTENTS/Resources/models/refined"
+for weight in bass-8d85a5bd drums-9619578f vocals-b62c91ce other-b52fbbf7; do
+  cp "$ROOT/streaming-prototype/models/refined/$weight.pth" "$CONTENTS/Resources/models/refined/"
+done
+cp "$ROOT/streaming-prototype/models/refined/LICENSE" "$CONTENTS/Resources/models/refined/"
+WHISPER="$ROOT/streaming-prototype/vendor/whisper.cpp"
+LIB="$WHISPER/build/ggml/src"
+clang++ -std=c++17 -O2 -I"$WHISPER/include" -I"$WHISPER/ggml/include" "$PROJECT/guide_voice.cpp" \
+  "$WHISPER/build/src/libwhisper.a" "$LIB/libggml.a" "$LIB/libggml-cpu.a" \
+  "$LIB/ggml-blas/libggml-blas.a" "$LIB/libggml-base.a" -framework Accelerate -o "$MACOS/guide_voice"
+cp "$ROOT/streaming-prototype/models/ggml-base-q5_1.bin" "$CONTENTS/Resources/models/"
+cp -R "$ROOT/streaming-prototype/vendor/madmom-infer/madmom_infer" "$CONTENTS/Resources/"
+cp "$PROJECT/guide_worker.py" "$CONTENTS/Resources/"
+cp "$PROJECT/refine.py" "$PROJECT/openunmix_core.py" "$CONTENTS/Resources/"
+cp "$PROJECT/separate_hybrid_xumx.py" "$CONTENTS/Resources/separate_hybrid_xumx.py"
+cp "$STEMS/build/bin/libstems.dylib" "$CONTENTS/Frameworks/libstems.dylib"
+
+clang++ -std=c++17 -O2 -target x86_64-apple-macosx15.0 \
+  -I"$STEMS/src" "$PROJECT/htdemucs_sample_worker.cpp" -ldl \
+  -o "$MACOS/htdemucs_sample_worker"
+clang++ -std=c++20 -O2 -target x86_64-apple-macosx15.0 \
+  -c "$PROJECT/StereoRing.cpp" -o "$MACOS/StereoRing.o"
+clang++ -std=c++20 -O2 -fobjc-arc -target x86_64-apple-macosx15.0 \
+  -I"$PROJECT" -c "$PROJECT/CoreAudioTapBridgeQuality.mm" \
+  -o "$MACOS/CoreAudioTapBridgeQuality.o"
+swiftc -parse-as-library -swift-version 5 \
+  -module-cache-path "$SDK_CACHE" -sdk "$SDK" \
+  -target x86_64-apple-macosx15.0 \
+  -framework AppKit -framework AVFoundation -framework AudioToolbox \
+  -framework Speech -framework CoreAudio -lc++ \
+  "$PROJECT/SongGuide.swift" "$PROJECT/SpotifyStemQualityBeta.swift" "$MACOS/StereoRing.o" \
+  "$MACOS/CoreAudioTapBridgeQuality.o" \
+  -o "$MACOS/SpotifyStemFilter2Beta"
+
+cat > "$CONTENTS/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleExecutable</key><string>SpotifyStemFilter2Beta</string>
+  <key>CFBundleIdentifier</key><string>com.trackseparator.SpotifyStemFilterV329Beta</string>
+  <key>CFBundleName</key><string>Spotify Stem Filter 3.2.10 Beta</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleVersion</key><string>3.2.10</string>
+  <key>CFBundleShortVersionString</key><string>3.2.10</string>
+  <key>LSMinimumSystemVersion</key><string>15.0</string>
+  <key>NSPrincipalClass</key><string>NSApplication</string>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSSpeechRecognitionUsageDescription</key><string>Reconocer la letra de la música que elegís analizar.</string>
+  <key>NSAudioCaptureUsageDescription</key>
+  <string>Captura y silencia el audio de Spotify y procesos de Safari para separar instrumentos. Ableton y las demás aplicaciones quedan fuera; la canción no se guarda.</string>
+</dict>
+</plist>
+PLIST
+
+rm -f "$MACOS/StereoRing.o" "$MACOS/CoreAudioTapBridgeQuality.o"
+printf 'APPL????' > "$CONTENTS/PkgInfo"
+codesign --force --deep --sign - --timestamp=none "$APP"
+printf 'App beta 3.2.10 lista: %s\n' "$APP"

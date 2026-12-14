@@ -1,0 +1,32 @@
+.venv/
+.runtime/
+.venv-benchmark/
+.cache/
+__pycache__/
+*.py[cod]
+stemgenrt/.runtime/
+stemgenrt/.venv-benchmark/
+stemgenrt/models/*.onnx
+stemgenrt/models/partitions/
+streaming-prototype/output/
+streaming-prototype/models/
+streaming-prototype/*.onnx
+streaming-prototype/*.optimization.json
+
+# Local builds, models, sessions, and dependency checkouts
+.DS_Store
+*.app/
+*.vst3/
+*.als
+*.asd
+**/output/
+.env
+.env.*
+/releases/
+/models-hq/
+/plugin-reference/
+/Spotify-PEEL-Live12-Te Project/
+/Spotify-Track-Preset/
+/stemkit/
+/stemgenrt/
+/streaming-prototype/vendor/

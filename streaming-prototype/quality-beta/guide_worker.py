@@ -1,0 +1,119 @@
+"""Local chart analysis. Input is captured mix and pre-fader vocal, never played here."""
+import json
+import os
+from pathlib import Path
+import struct
+import subprocess
+import sys
+
+import numpy as np
+from scipy.signal import resample_poly
+from madmom_infer.audio.chroma import DeepChromaProcessor
+from madmom_infer.features.chords import DeepChromaChordRecognitionProcessor
+
+RATE = 48000
+resources = Path(__file__).resolve().parent
+
+
+def emit(**values):
+    print(json.dumps(values, ensure_ascii=False), flush=True)
+
+
+def analyze(mix, voice, frame, child, chroma, decoder):
+    mono = resample_poly(mix, 147, 160)
+    chords = []
+    for start, end, label in decoder(chroma(mono)):
+        label = str(label).replace(':maj', '').replace(':min', 'm')
+        chords.append([frame / RATE + start, '—' if label == 'N' else label])
+    words = []
+    rms = np.sqrt(np.mean(voice**2))
+    if rms > max(0.001, 0.055 * np.sqrt(np.mean(mix**2))):
+        # Vocal stems can be much quieter than the music. Apply a single
+        # gain per window so the dynamics and transients stay intact.
+        gain = min(8.0, 0.12 / rms, 0.95 / np.max(np.abs(voice)))
+        samples = np.ascontiguousarray(resample_poly(voice * gain, 1, 3), dtype='<f4')
+        child.stdin.write(struct.pack('<I', len(samples)) + samples.tobytes())
+        child.stdin.flush()
+        for line in child.stdout:
+            if line == b'.\n':
+                break
+            stamp, token = line.decode().rstrip('\n').split('\t', 1)
+            if token.strip() and not token.strip().startswith(("[", "(")):
+                words.append([frame / RATE + int(stamp)/100, token.strip()])
+        else:
+            raise RuntimeError('Whisper se cerró durante la transcripción')
+    return chords, words
+
+
+def main():
+    # Preserve CPU time for the separation and playback pipeline.
+    os.nice(5)
+    chroma = DeepChromaProcessor()
+    decoder = DeepChromaChordRecognitionProcessor()
+    child = subprocess.Popen([str(resources.parent/'MacOS'/'guide_voice'),
+                              str(resources/'models'/'ggml-base-q5_1.bin'), sys.argv[1]],
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    pending = np.empty((0, 2), dtype='float32')
+    start = 0
+    committed = 0
+    extended = sys.argv[2:] == ["extended"]
+    step = (3 if extended else 2) * RATE
+    future_context = (3 if extended else 2) * RATE
+    past_context = (5 if extended else 4) * RATE
+
+    def publish(window, stop):
+        nonlocal committed
+        chords, words = analyze(window[:, 0], window[:, 1], start, child, chroma, decoder)
+        left, right = committed / RATE, stop / RATE
+        # The CRF may change its decision inside the left context. Carry its
+        # current label into the new interval without rewriting earlier music.
+        previous = next((label for t, label in reversed(chords) if t <= left), None)
+        confirmed = [[t, label] for t, label in chords if left < t < right]
+        if previous is not None:
+            confirmed.insert(0, [left, previous])
+        emit(start=left, end=right, chords=confirmed,
+             words=[[t, word] for t, word in words if left <= t < right])
+        committed = stop
+
+    def flush():
+        if start + len(pending) > committed:
+            publish(pending, start + len(pending))
+
+    try:
+        while header := sys.stdin.buffer.read(12):
+            frame, count = struct.unpack('<QI', header)
+            if not 0 < count <= RATE*10:
+                raise ValueError('Bloque de guía inválido')
+            block = np.frombuffer(sys.stdin.buffer.read(count*8), dtype='<f4').reshape(count, 2)
+            if np.max(np.abs(block)) <= 1e-7:
+                # Finalize the last musical phrase once. Keep the models warm
+                # and advance the clock without creating silent chart rows.
+                flush()
+                start = committed = frame + count
+                pending = pending[:0]
+                continue
+            if frame != start + len(pending):
+                flush()
+                start = committed = frame
+                pending = pending[:0]
+            pending = np.concatenate([pending, block])
+            # Publish only the center interval. Past and future audio give
+            # both decoders context without revising the displayed guide.
+            while start + len(pending) >= committed + step + future_context:
+                stop = committed + step
+                publish(pending[:stop + future_context - start], stop)
+                keep = max(0, committed - past_context - start)
+                pending = pending[keep:]
+                start += keep
+        flush()
+    finally:
+        child.stdin.close()
+        child.wait()
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except Exception as exc:
+        emit(error=str(exc))
+        raise

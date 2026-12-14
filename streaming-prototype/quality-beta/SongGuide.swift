@@ -1,0 +1,183 @@
+import AppKit
+
+private struct Mark: Codable {
+    let time: Double
+    let text: String
+}
+
+private struct Chart: Codable {
+    var chords: [Mark] = []
+    var words: [Mark] = []
+
+    var coverage: [[Double]] = []
+
+    func render(at seconds: Double) -> (String, NSRange?) {
+        var rows = [Double: [Mark]]()
+        for word in words { rows[floor(word.time/4), default: []].append(word) }
+        for chord in chords { if rows[floor(chord.time/4)] == nil { rows[floor(chord.time/4)] = [] } }
+        for span in coverage where span.count == 2 && span[1] > span[0] {
+            for row in Int(span[0]/4)...Int(span[1].nextDown/4) where rows[Double(row)] == nil { rows[Double(row)] = [] }
+        }
+        let playingAnalyzedAudio = coverage.contains { $0.count == 2 && $0[0] <= seconds && seconds < $0[1] }
+        var text = "", focus: NSRange?
+        var chordIndex = 0
+        for key in rows.keys.sorted() {
+            let start = key*4
+            let clock = String(format:"%02d:%02d  ", Int(start)/60, Int(start)%60)
+            var upper = clock, lower = String(repeating:" ", count:clock.count)
+            var cells = rows[key] ?? []
+            while chordIndex < chords.count && chords[chordIndex].time < start { chordIndex += 1 }
+            let before = chordIndex
+            while chordIndex < chords.count && chords[chordIndex].time < start+4 {
+                let chord = chords[chordIndex]
+                if !cells.contains(where:{ $0.time == chord.time }) { cells.append(Mark(time:chord.time,text:"")) }
+                chordIndex += 1
+            }
+            if cells.isEmpty { cells.append(Mark(time:start,text:"")) }
+            var activeWord:NSRange?
+            var index = max(0,before-1), last = ""
+            for cell in cells.sorted(by:{ $0.time < $1.time }) {
+                while index+1 < chords.count && chords[index+1].time <= cell.time { index += 1 }
+                let label = index < chords.count && chords[index].time <= cell.time ? chords[index].text : ""
+                let top = label == last ? "" : label
+                let width = max(top.count,cell.text.count)+1
+                upper += top + String(repeating:" ",count:width-top.count)
+                if !cell.text.isEmpty && cell.time <= seconds {
+                    activeWord=NSRange(location:(lower as NSString).length,length:(cell.text as NSString).length)
+                }
+                lower += cell.text + String(repeating:" ",count:width-cell.text.count)
+                last = label
+            }
+            let row = upper+"\n"+lower+"\n\n"
+            if playingAnalyzedAudio && seconds >= start && seconds < start+4 {
+                if let word=activeWord {
+                    focus=NSRange(location:(text as NSString).length+(upper as NSString).length+1+word.location,length:word.length)
+                } else { focus=NSRange(location:(text as NSString).length,length:(upper as NSString).length) }
+            }
+            text += row
+        }
+        return (text,focus)
+    }
+}
+
+private final class GuideSession {
+    let queue = DispatchQueue(label:"guide.feed",qos:.utility)
+    let slots = DispatchSemaphore(value:6)
+    let input = Pipe(), output = Pipe(), process = Process()
+    var chart = Chart()
+    var message = "Preparando letra y acordes…"
+    var revision = 0
+    let url: URL
+
+    init(language:String, folder:URL, extended:Bool) throws {
+        url = folder.appendingPathComponent("Guía "+ISO8601DateFormatter().string(from:Date()).replacingOccurrences(of:":",with:"-")+" "+UUID().uuidString.prefix(4)+".json")
+        let root = ProcessInfo.processInfo.environment["TRACKSEPARATOR_ROOT"].map { URL(fileURLWithPath: $0) } ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Projects/TrackSeparator")
+        let resources = Bundle.main.resourceURL!
+        process.executableURL = root.appendingPathComponent("stemgenrt/.venv-benchmark/bin/python")
+        process.arguments = [resources.appendingPathComponent("guide_worker.py").path,language] + (extended ? ["extended"] : [])
+        var env = ProcessInfo.processInfo.environment
+        env["PYTHONHOME"] = root.appendingPathComponent("stemgenrt/.runtime/Python.framework/Versions/3.12").path
+        env["DYLD_FRAMEWORK_PATH"] = root.appendingPathComponent("stemgenrt/.runtime").path
+        env["PYTHONPATH"] = resources.path
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
+        env["XDG_CACHE_HOME"] = root.appendingPathComponent("streaming-prototype/models/guide-cache").path
+        for key in ["OMP_NUM_THREADS","OPENBLAS_NUM_THREADS","VECLIB_MAXIMUM_THREADS"] { env[key]="1" }
+        process.environment=env
+        process.standardInput=input
+        process.standardOutput=output
+        process.qualityOfService = .utility
+        try process.run()
+        DispatchQueue.global(qos:.utility).async { self.readResults() }
+    }
+
+    private func readResults() {
+        var pending=Data()
+        let reader=output.fileHandleForReading
+        while true {
+            let data=reader.availableData
+            if data.isEmpty { break }
+            pending.append(data)
+            while let end=pending.firstIndex(of:10) {
+                let line=pending.prefix(upTo:end)
+                if let event=(try? JSONSerialization.jsonObject(with:line)) as? [String:Any] {
+                    DispatchQueue.main.async { self.apply(event) }
+                }
+                pending.removeSubrange(...end)
+            }
+        }
+        process.waitUntilExit()
+        if process.terminationStatus != 0 {
+            DispatchQueue.main.async { if !self.message.hasPrefix("Error") { self.message="El analizador local se cerró. Revisá el registro de la app."; self.revision += 1 } }
+        }
+    }
+
+    private func apply(_ event:[String:Any]) {
+        revision += 1
+        if let error=event["error"] as? String { message="Error de análisis: "+error; return }
+        guard let start=event["start"] as? Double, let end=event["end"] as? Double else { return }
+        guard end > start, start >= (chart.coverage.last?.last ?? 0) else { return }
+        if let index=chart.coverage.indices.last, start <= chart.coverage[index][1] {
+            chart.coverage[index][1]=max(end,chart.coverage[index][1])
+        } else { chart.coverage.append([start,end]) }
+        func marks(_ key:String)->[Mark] {
+            ((event[key] as? [[Any]]) ?? []).compactMap { pair in
+                guard pair.count==2, let t=pair[0] as? Double, let s=pair[1] as? String else { return nil }
+                return Mark(time:t,text:s)
+            }
+        }
+        chart.words += marks("words")
+        for mark in marks("chords") where chart.chords.last?.text != mark.text { chart.chords.append(mark) }
+        message=""
+        do { try JSONEncoder().encode(chart).write(to:url,options:.atomic) }
+        catch { message="No se pudo guardar la guía: "+error.localizedDescription }
+    }
+
+    func submit(_ pcm:[Float], _ voice:[Float], _ frame:Int, _ count:Int) {
+        guard slots.wait(timeout:.now()) == .success else {
+            DispatchQueue.main.async { self.message="Guía parcial: el análisis quedó atrás."; self.revision += 1 }
+            return
+        }
+        queue.async {
+            defer { self.slots.signal() }
+            guard self.process.isRunning else { return }
+            var start = UInt64(frame).littleEndian, size=UInt32(count).littleEndian
+            var block=Data(bytes:&start,count:8)
+            block.append(Data(bytes:&size,count:4))
+            var samples=[Float](repeating:0,count:count*2)
+            for i in 0..<count { samples[2*i]=(pcm[2*i]+pcm[2*i+1])*0.5; samples[2*i+1]=voice[i] }
+            samples.withUnsafeBytes { block.append(contentsOf:$0) }
+            try? self.input.fileHandleForWriting.write(contentsOf:block)
+        }
+    }
+    func finish() { queue.async { try? self.input.fileHandleForWriting.close() } }
+}
+
+final class SongGuide {
+    private let lock=NSLock()
+    private var session:GuideSession?, previous:GuideSession?
+    private var notice=""
+    var folder:URL { FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0].appendingPathComponent("TrackSeparator/Guías") }
+    var active:Bool { lock.lock(); defer { lock.unlock() }; return session != nil }
+    func configure(_ on:Bool,language:String, extended:Bool = false) {
+        lock.lock(); let old=session; session=nil; lock.unlock()
+        if let old { previous=old; old.finish() }
+        notice=""
+        if on {
+            do {
+                try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+                let next=try GuideSession(language:language.hasPrefix("en") ? "en":"es",folder:folder, extended:extended)
+                lock.lock(); session=next; lock.unlock()
+            } catch { notice=error.localizedDescription }
+        }
+    }
+    func submit(_ pcm:[Float],voice:[Float],at frame:Int,count:Int) {
+        lock.lock(); let current=session; lock.unlock()
+        current?.submit(pcm,voice,frame,count)
+    }
+    func display(_ seconds:Double)->(String,NSRange?) {
+        guard let current=session ?? previous else { return (notice,nil) }
+        let (text,range)=current.chart.render(at:seconds)
+        return (text+(notice.isEmpty ? current.message:notice),range)
+    }
+    func openChart(_ url:URL)throws->String { try JSONDecoder().decode(Chart.self,from:Data(contentsOf:url)).render(at:-1).0 }
+}
