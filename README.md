@@ -86,6 +86,16 @@ El modelo está bajo licencia CC BY-NC-SA 4.0 y el plugin de referencia incluye 
 
 Se creó `Spotify-Track-Preset/Spotify Stem Filter Track.als`: una pista importable por proyecto que no preselecciona ninguna entrada, para evitar engancharse accidentalmente a Scarlett 1/2. En Live se selecciona BlackHole 1/2 explícitamente y se deja la salida en Master. También se compiló una copia separada AU/VST3 y se cambió el estado visual para que el naranja indique que la separación no está lista o que hay underrun. El bundle está en `Spotify-Track-Preset/Build/`; no fue instalado globalmente. El motor actual no se considera calificado a 48 kHz/512, por lo que esta entrega permite revisar/importar el flujo, pero no se debe tomar aún como filtrado confirmado. Ver `Spotify-Track-Preset/README.md` y `Spotify-Track-Preset/INSTALL-PROTOTYPE.md`.
 
+## Instalación interna en macOS
+
+La beta actual se compiló para Mac Intel con macOS 15 o posterior. Este repositorio contiene el código fuente. El DMG autocontenido para compartir en privado está pendiente.
+
+1. Si recibiste un DMG, abrilo y arrastrá **Spotify Stem Filter** a **Aplicaciones**. Después intentá abrir la app desde esa carpeta.
+2. Si macOS bloquea la primera apertura, entrá a **Configuración del Sistema → Privacidad y seguridad** y elegí **Abrir de todos modos** para Spotify Stem Filter. Confirmá la apertura. macOS guarda la excepción para esa app. [Guía de Apple](https://support.apple.com/es-es/102445)
+3. Dentro de la app, hacé clic en **Iniciar filtro continuo**. Si macOS pide permiso para capturar audio del sistema, concedelo. Si macOS te pide reabrir la app para aplicar el permiso, cerrala y volvé a abrirla.
+
+La aprobación de apertura y el permiso de captura son dos pasos distintos. La app puede solicitar el permiso de captura una vez que macOS le permite arrancar.
+
 ## Dependencias locales
 
 La aplicación para macOS busca el entorno de ejecución en `~/Projects/TrackSeparator`.
