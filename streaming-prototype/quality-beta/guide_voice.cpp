@@ -3,10 +3,18 @@
 #include <vector>
 #include <cstdint>
 #include <algorithm>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
 
 // One local model stays warm for the session. The parent supplies mono 16 kHz PCM.
 int main(int argc, char **argv) {
     if (argc != 3) return 2;
+#ifdef _WIN32
+    _setmode(_fileno(stdin), _O_BINARY);
+    _setmode(_fileno(stdout), _O_BINARY);
+#endif
     auto init = whisper_context_default_params();
     init.use_gpu = false;
     auto *ctx = whisper_init_from_file_with_params(argv[1], init);

@@ -88,7 +88,13 @@ Se creó `Spotify-Track-Preset/Spotify Stem Filter Track.als`: una pista importa
 
 ## Windows
 
-La beta para Windows 11 x64 usa WASAPI y un cable de audio virtual para filtrar Spotify o el navegador. Consultá la [guía de Windows](windows/README.md) y descargá el ZIP desde [GitHub Releases](https://github.com/fefocabrera/TrackSeparator/releases). La beta para macOS conserva su propio DMG.
+La beta para Windows 11 x64 usa WASAPI y un cable de audio virtual para filtrar Spotify o el navegador. Consultá la [guía de Windows](windows/README.md) y descargá el instalador o el ZIP portátil desde [GitHub Releases](https://github.com/fefocabrera/TrackSeparator/releases). La beta para macOS conserva su propio DMG.
+
+Después de instalar VB-CABLE, verificá que Windows conserve tus auriculares, parlantes o interfaz como salida predeterminada. TrackSeparator conecta **Google Chrome** y **Spotify** a **CABLE Input** cuando detecta audio y restaura sus salidas al cerrar normalmente. Los pasos completos están en **Cómo configurar el audio** dentro de la app.
+
+### Cambios para Windows y macOS
+
+Aplicá los cambios de funcionalidad y modelos a ambos clientes. Los nombres y parámetros de los modos se mantienen en [separation_modes.json](streaming-prototype/quality-beta/separation_modes.json). Ambos paquetes usan los mismos pesos y comparten los workers de XUMX, Open-Unmix y HTDemucs. Para cambios de captura o dispositivos, implementá y verificá el comportamiento equivalente en WASAPI y Core Audio. Una actualización de separación debe probarse con audio en ambos sistemas antes de publicar.
 
 ## Instalación interna en macOS
 

@@ -28,10 +28,14 @@ clang++ -std=c++17 -O2 -I"$WHISPER/include" -I"$WHISPER/ggml/include" "$PROJECT/
   "$WHISPER/build/src/libwhisper.a" "$LIB/libggml.a" "$LIB/libggml-cpu.a" \
   "$LIB/ggml-blas/libggml-blas.a" "$LIB/libggml-base.a" -framework Accelerate -o "$MACOS/guide_voice"
 cp "$ROOT/streaming-prototype/models/ggml-base-q5_1.bin" "$CONTENTS/Resources/models/"
+if [ -d "$ROOT/streaming-prototype/models/guide" ]; then
+  cp -R "$ROOT/streaming-prototype/models/guide" "$CONTENTS/Resources/models/"
+fi
 cp -R "$ROOT/streaming-prototype/vendor/madmom-infer/madmom_infer" "$CONTENTS/Resources/"
 cp "$PROJECT/guide_worker.py" "$CONTENTS/Resources/"
 cp "$PROJECT/refine.py" "$PROJECT/openunmix_core.py" "$CONTENTS/Resources/"
 cp "$PROJECT/separate_hybrid_xumx.py" "$CONTENTS/Resources/separate_hybrid_xumx.py"
+cp "$PROJECT/separation_modes.json" "$CONTENTS/Resources/"
 cp "$STEMS/build/bin/libstems.dylib" "$CONTENTS/Frameworks/libstems.dylib"
 
 clang++ -std=c++17 -O2 -target x86_64-apple-macosx15.0 \

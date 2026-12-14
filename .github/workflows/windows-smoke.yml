@@ -5,7 +5,7 @@ on:
   push:
     paths:
       - "windows/**"
-      - "streaming-prototype/quality-beta/separate_hybrid_xumx.py"
+      - "streaming-prototype/quality-beta/**"
       - ".github/workflows/windows-smoke.yml"
 
 permissions:

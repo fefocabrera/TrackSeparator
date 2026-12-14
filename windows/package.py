@@ -1,4 +1,5 @@
-"""Create a Windows beta ZIP using the local, previously downloaded XUMX model."""
+"""Create a Windows beta ZIP from local model weights and the HTDemucs runtime."""
+import argparse
 import hashlib
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
@@ -6,6 +7,15 @@ from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
 folder = Path(__file__).resolve().parent
 prototype = folder.parent / "streaming-prototype"
 models = prototype / "models"
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--models", type=Path, default=models)
+parser.add_argument("--ht-runtime", type=Path, required=True)
+parser.add_argument("--guide-runtime", type=Path, required=True,
+                    help="Directory with guide_voice.exe and whisper.cpp LICENSE")
+parser.add_argument("--madmom-source", type=Path, required=True,
+                    help="Checkout of madmom-infer including its notices")
+args = parser.parse_args()
+models = args.models
 worker = prototype / "quality-beta" / "separate_hybrid_xumx.py"
 model = models / "xumx_slicq_v2.onnx"
 expected = "1f0cf2e927a63127ed38337b44a28cc1ce36124ceccf3f85c8b8cc9f1bd718a1"
@@ -14,13 +24,38 @@ if hashlib.sha256(model.read_bytes()).hexdigest() != expected:
 
 output = folder / "output"
 output.mkdir(exist_ok=True)
-target = output / "Spotify-Stem-Filter-Windows-0.1.0-Beta.zip"
+version = (folder / "VERSION").read_text().strip()
+target = output / f"Spotify-Stem-Filter-Windows-{version}.zip"
 with ZipFile(target, "w", compression=ZIP_DEFLATED) as archive:
-    for name in ("app.py", "requirements.txt", "Start.cmd", "README.md"):
+    for name in ("app.py", "audio_routing.py", "live_guide.py", "requirements.txt", "Start.cmd",
+                 "README.md", "VERSION"):
         archive.write(folder / name, name)
     archive.write(worker, worker.name)
+    for name in ("separation_modes.json", "refine.py", "openunmix_core.py", "guide_worker.py"):
+        archive.write(worker.with_name(name), name)
     archive.write(models / "xumx_slicq_v2.json", "models/xumx_slicq_v2.json")
     archive.write(model, "models/xumx_slicq_v2.onnx", compress_type=ZIP_STORED)
+    whisper_model = "ggml-base-q5_1.bin"
+    archive.write(models / whisper_model, f"models/{whisper_model}", compress_type=ZIP_STORED)
+    for name in ("chroma_dnn.pkl", "chords_dccrf.pkl", "LICENSE"):
+        archive.write(models / "guide" / name, f"models/guide/{name}")
+    archive.write(args.guide_runtime / "guide_voice.exe", "whisper/guide_voice.exe")
+    archive.write(args.guide_runtime / "LICENSE", "licenses/whisper.cpp-LICENSE")
+    for name in ("LICENSE", "NOTICE"):
+        archive.write(args.madmom_source / name, f"licenses/madmom-infer-{name}")
+    for source in (args.madmom_source / "madmom_infer").rglob("*"):
+        if source.is_file() and "__pycache__" not in source.parts:
+            archive.write(source, source.relative_to(args.madmom_source).as_posix())
+    for name in ("bass-8d85a5bd.pth", "vocals-b62c91ce.pth", "other-b52fbbf7.pth",
+                 "drums-9619578f.pth", "LICENSE"):
+        archive.write(models / "refined" / name, f"models/refined/{name}")
+    ht_model = "htdemucs-42M-v1.0-F16.gguf"
+    archive.write(models / ht_model, f"models/{ht_model}", compress_type=ZIP_STORED)
+    for runtime_file in args.ht_runtime.iterdir():
+        if runtime_file.suffix.lower() == ".dll" or runtime_file.name in (
+                "htdemucs_sample_worker.exe", "BUILD-INFO.json", "THIRD_PARTY_NOTICES.md",
+                "RUNTIME_README.md") or runtime_file.name.startswith("LICENSE"):
+            archive.write(runtime_file, f"htdemucs/{runtime_file.name}")
     archive.write(folder / "XUMX-LICENSE.txt", "licenses/XUMX-LICENSE.txt")
 with ZipFile(target) as archive:
     invalid = archive.testzip()

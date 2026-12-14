@@ -5,6 +5,26 @@ import AudioToolbox
 import CoreAudio
 import Foundation
 
+private struct SeparationMode: Decodable {
+    let id: String
+    let title: String
+    let window: Double
+    let hop: Double
+    let gap: Double?
+    let blend: Float?
+    let refine: Bool
+}
+
+private let separationModes: [SeparationMode] = {
+    guard let url = Bundle.main.url(forResource: "separation_modes", withExtension: "json"),
+          let data = try? Data(contentsOf: url),
+          let modes = try? JSONDecoder().decode([SeparationMode].self, from: data),
+          Array(modes.prefix(4)).map(\.id) == ["fluid", "intermediate", "hybrid", "refined"] else {
+        preconditionFailure("El paquete no incluye el catálogo de modos de separación válido.")
+    }
+    return modes
+}()
+
 private final class FilterDiagnostics {
     static let shared = FilterDiagnostics()
     private let queue = DispatchQueue(label: "com.trackseparator.filter-diagnostics", qos: .utility)
@@ -124,7 +144,7 @@ private final class SpotifyFilterEngine {
     private var fastWorker: Process?
     private var fastWorkerInput: FileHandle?
     private var fastWorkerOutput: FileHandle?
-    private var blendWeight: Float = 0.25
+    private var blendWeight: Float = separationModes[2].blend ?? 0
     private var previousTail = [Float](repeating: 0, count: 48000 * 2)
     private var firstAudio = true
     private var smoothedOverlapCorrelation: Float = 0
@@ -168,27 +188,21 @@ private final class SpotifyFilterEngine {
         controlLock.lock(); defer { controlLock.unlock() }; return blendWeight
     }
 
-    private func modeName(_ mode: Int) -> String {
-        switch mode {
-        case 3: return "refined-2s-1s-hop"
-        case 0: return "fluid-2s-1s-hop"
-        case 1: return "intermediate-4s-2s-hop"
-        default: return "ht-hybrid-16s"
-        }
-    }
+    private func modeName(_ mode: Int) -> String { separationModes[mode].id }
 
     func start(outputDevice: UInt32, mode: Int, lead:Double) {
         guideLead = lead
         playbackScheduled = false
         queuedOutputFrames = 0
         controlLock.lock(); stopRequested = false; controlLock.unlock()
-        let useHybrid = mode == 2
+        let configuration = separationModes[mode]
+        let useHybrid = configuration.gap != nil
         // With a longer playback buffer, amortize worker overhead over a two-second hop.
-        let longWindow = mode == 1 || lead >= 10
-        let windowDuration: Double = useHybrid ? 7.5 : (longWindow ? 4 : 2)
+        let timing = !useHybrid && lead >= 10 ? separationModes[1] : configuration
+        let windowDuration = timing.window
         windowFrames = Int(windowDuration * 48000)
-        hopFrames = !useHybrid && longWindow ? 96000 : 48000
-        gapFrames = useHybrid ? 408000 : 0
+        hopFrames = Int(timing.hop * 48000)
+        gapFrames = Int((timing.gap ?? 0) * 48000)
         cycleFrames = windowFrames + gapFrames
         transitionFrames = useHybrid ? 48000 : hopFrames
         window = [Float](repeating: 0, count: windowFrames * 2)
@@ -207,7 +221,7 @@ private final class SpotifyFilterEngine {
             guard let self else { return }
             do {
                 if useHybrid { try self.startWorker() }
-                if self.fastWorker?.isRunning != true { try self.startFastWorker(seconds: windowDuration, refined: mode == 3) }
+                if self.fastWorker?.isRunning != true { try self.startFastWorker(seconds: windowDuration, refined: configuration.refine) }
                 try self.startOutput(device: outputDevice)
                 if #available(macOS 15.0, *) {
                     let tap = SpotifyProcessCapture()
@@ -893,7 +907,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         root.addArrangedSubview(deviceRow)
         let modeLabel = NSTextField(labelWithString: "Modo")
         modeLabel.widthAnchor.constraint(equalToConstant: 82).isActive = true
-        modePicker.addItems(withTitles: ["Fluido (2 s / 1 s)", "Intermedio (4 s / 2 s)", "HT híbrido (más retraso)", "Fluido refinado (experimental)"])
+        modePicker.addItems(withTitles: separationModes.map(\.title))
         modePicker.selectItem(at: 3)
         modePicker.target = self
         modePicker.action = #selector(modeChanged)
@@ -905,7 +919,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         for (index, name) in names.enumerated() {
             let label = NSTextField(labelWithString: name)
             label.widthAnchor.constraint(equalToConstant: index == 4 ? 155 : 82).isActive = true
-            let initialValue = index == 4 ? 0.25 : 1.0
+            let initialValue = index == 4 ? Double(separationModes[2].blend ?? 0) : 1.0
             let slider = NSSlider(value: initialValue, minValue: 0, maxValue: 1, target: self, action: #selector(gainChanged(_:)))
             slider.isContinuous = true
             slider.tag = index
@@ -993,7 +1007,10 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func modeChanged() {
-        if sliders.count > 4 { sliders[4].isEnabled = modePicker.indexOfSelectedItem == 2 }
+        let index = modePicker.indexOfSelectedItem
+        if sliders.count > 4 {
+            sliders[4].isEnabled = separationModes.indices.contains(index) && separationModes[index].gap != nil
+        }
     }
 
     @objc private func toggleFilter() {

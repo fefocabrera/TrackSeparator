@@ -4,7 +4,14 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#include <windows.h>
+#else
 #include <dlfcn.h>
+#endif
+#include <filesystem>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -31,12 +38,25 @@ int main(int argc, char** argv) {
   const size_t frames = (size_t)std::stoull(argv[3]);
   if (frames == 0 || frames > 48000U * 10U) return 2;
 
+#ifdef _WIN32
+  _setmode(_fileno(stdin), _O_BINARY);
+  _setmode(_fileno(stdout), _O_BINARY);
+  const auto dll = std::filesystem::absolute(std::filesystem::u8path(library_path));
+  auto library = LoadLibraryExW(dll.c_str(), nullptr,
+      LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+  if (!library) {
+    std::cerr << "No se pudo abrir el motor HTDemucs: " << GetLastError() << "\n";
+    return 3;
+  }
+  auto get_api = reinterpret_cast<const stems_api_v1* (*)(uint32_t)>(GetProcAddress(library, "stems_get_api"));
+#else
   void* library = dlopen(library_path.c_str(), RTLD_NOW | RTLD_LOCAL);
   if (!library) {
     std::cerr << "No se pudo abrir el motor HTDemucs: " << dlerror() << "\n";
     return 3;
   }
   auto get_api = reinterpret_cast<const stems_api_v1* (*)(uint32_t)>(dlsym(library, "stems_get_api"));
+#endif
   const stems_api_v1* api = get_api ? get_api(STEMS_ABI_VERSION_1) : nullptr;
   if (!api) {
     std::cerr << "El motor HTDemucs no expone la interfaz esperada.\n";

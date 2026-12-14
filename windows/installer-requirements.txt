@@ -1,0 +1,8 @@
+Spotify Stem Filter para Windows 11 x64
+
+Antes de abrir la app, instalá Python 3.12 x64 con el lanzador py y el controlador de audio VB-CABLE. El instalador de la app incluye los modelos y crea un acceso en el menú Inicio.
+
+Python: https://www.python.org/downloads/windows/
+VB-CABLE: https://vb-audio.com/Cable/
+
+El primer inicio necesita Internet para instalar las dependencias de Python. Si instalás una actualización, cerrá primero Spotify Stem Filter para que pueda restaurar las salidas de Chrome y Spotify.

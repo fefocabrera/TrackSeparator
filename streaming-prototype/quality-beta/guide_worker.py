@@ -35,11 +35,15 @@ def analyze(mix, voice, frame, child, chroma, decoder):
         child.stdin.write(struct.pack('<I', len(samples)) + samples.tobytes())
         child.stdin.flush()
         for line in child.stdout:
-            if line == b'.\n':
+            line = line.rstrip(b'\r\n')
+            if line == b'.':
                 break
-            stamp, token = line.decode().rstrip('\n').split('\t', 1)
-            if token.strip() and not token.strip().startswith(("[", "(")):
-                words.append([frame / RATE + int(stamp)/100, token.strip()])
+            stamp, separator, raw_token = line.partition(b'\t')
+            if not separator or not stamp.isdigit():
+                continue
+            token = raw_token.decode('utf-8', errors='replace').strip()
+            if token and not token.startswith(("[", "(")):
+                words.append([frame / RATE + int(stamp)/100, token])
         else:
             raise RuntimeError('Whisper se cerró durante la transcripción')
     return chords, words
@@ -47,12 +51,22 @@ def analyze(mix, voice, frame, child, chroma, decoder):
 
 def main():
     # Preserve CPU time for the separation and playback pipeline.
-    os.nice(5)
-    chroma = DeepChromaProcessor()
-    decoder = DeepChromaChordRecognitionProcessor()
-    child = subprocess.Popen([str(resources.parent/'MacOS'/'guide_voice'),
+    if hasattr(os, "nice"):
+        os.nice(5)
+    weights = resources / "models" / "guide"
+    if weights.is_dir():
+        chroma = DeepChromaProcessor(models=[str(weights / "chroma_dnn.pkl")])
+        decoder = DeepChromaChordRecognitionProcessor(model=str(weights / "chords_dccrf.pkl"))
+    else:
+        chroma = DeepChromaProcessor()
+        decoder = DeepChromaChordRecognitionProcessor()
+    executable = (resources / 'whisper' / 'guide_voice.exe' if sys.platform == 'win32'
+                  else resources.parent / 'MacOS' / 'guide_voice')
+    child = subprocess.Popen([str(executable),
                               str(resources/'models'/'ggml-base-q5_1.bin'), sys.argv[1]],
-                             stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                             | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0))
     pending = np.empty((0, 2), dtype='float32')
     start = 0
     committed = 0

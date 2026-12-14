@@ -1,0 +1,6 @@
+[
+  {"id":"fluid","title":"Fluido (2 s / 1 s)","window":2,"hop":1,"refine":false},
+  {"id":"intermediate","title":"Intermedio (4 s / 2 s)","window":4,"hop":2,"refine":false},
+  {"id":"hybrid","title":"HT híbrido (más retraso)","window":7.5,"hop":1,"gap":8.5,"blend":0.25,"refine":false},
+  {"id":"refined","title":"Fluido refinado (experimental)","window":2,"hop":1,"refine":true}
+]

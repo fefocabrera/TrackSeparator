@@ -1,0 +1,16 @@
+cmake_minimum_required(VERSION 3.16)
+project(trackseparator_guide LANGUAGES C CXX)
+
+set(WHISPER_SOURCE "" CACHE PATH "Source checkout of whisper.cpp")
+if(NOT EXISTS "${WHISPER_SOURCE}/CMakeLists.txt")
+    message(FATAL_ERROR "Set WHISPER_SOURCE to the whisper.cpp source checkout")
+endif()
+set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+set(WHISPER_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(WHISPER_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(GGML_NATIVE OFF CACHE BOOL "" FORCE)
+set(GGML_OPENMP OFF CACHE BOOL "" FORCE)
+
+add_subdirectory("${WHISPER_SOURCE}" whisper)
+add_executable(guide_voice ../../streaming-prototype/quality-beta/guide_voice.cpp)
+target_link_libraries(guide_voice PRIVATE whisper)
