@@ -27,7 +27,7 @@ output.mkdir(exist_ok=True)
 version = (folder / "VERSION").read_text().strip()
 target = output / f"Spotify-Stem-Filter-Windows-{version}.zip"
 with ZipFile(target, "w", compression=ZIP_DEFLATED) as archive:
-    for name in ("app.py", "audio_routing.py", "live_guide.py", "requirements.txt", "Start.cmd",
+    for name in ("app.py", "audio_routing.py", "live_guide.py", "karaoke.py", "requirements.txt", "Start.cmd",
                  "README.md", "VERSION"):
         archive.write(folder / name, name)
     archive.write(worker, worker.name)

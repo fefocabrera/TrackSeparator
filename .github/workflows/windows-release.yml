@@ -1,0 +1,61 @@
+name: Build Windows installer
+
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  installer:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Test chart timing and layout
+        run: python windows/test_karaoke.py
+      - name: Build package from verified Windows runtime
+        shell: pwsh
+        run: |
+          $base = 'https://github.com/fefocabrera/TrackSeparator/releases/download/windows-v0.2.0-beta/Spotify-Stem-Filter-Windows-0.2.0-beta.zip'
+          $seed = Join-Path $env:RUNNER_TEMP 'windows-runtime.zip'
+          curl.exe --fail --location --retry 2 $base --output $seed
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ((Get-FileHash $seed).Hash.ToLowerInvariant() -ne '18f839bdcd522b633794fce843ad2382310ccba4f24b57617573637cfb6b6a27') { throw 'Runtime ZIP hash mismatch' }
+          $payload = Join-Path $env:RUNNER_TEMP 'payload'
+          Expand-Archive $seed -DestinationPath $payload
+          foreach ($name in 'app.py','audio_routing.py','live_guide.py','karaoke.py','Start.cmd','requirements.txt','README.md','VERSION') {
+            Copy-Item -LiteralPath (Join-Path 'windows' $name) -Destination $payload -Force
+          }
+          New-Item -ItemType Directory -Force windows/output
+          $version = (Get-Content windows/VERSION -Raw).Trim()
+          $zip = "windows/output/Spotify-Stem-Filter-Windows-$version.zip"
+          & 7z a -mx=1 $zip "$payload/*"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Compile and test installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path $iscc)) {
+            choco install innosetup --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          & windows/build-installer.ps1 -Iscc $iscc
+          $setup = (Get-Item windows/output/*-Setup.exe).FullName
+          $install = Join-Path $env:RUNNER_TEMP "installed"
+          $process = Start-Process -FilePath $setup -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=`"$install`"" -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "Installer failed: $($process.ExitCode)" }
+          foreach ($file in 'Start.cmd','karaoke.py','whisper/guide_voice.exe','models/guide/chords_dccrf.pkl','htdemucs/htdemucs_sample_worker.exe') {
+            if (!(Test-Path (Join-Path $install $file))) { throw "Missing installed file: $file" }
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trackseparator-windows
+          path: |
+            windows/output/*.zip
+            windows/output/*-Setup.exe
+          compression-level: 0
+          if-no-files-found: error

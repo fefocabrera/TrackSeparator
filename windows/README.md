@@ -30,7 +30,11 @@ Elegí el **Modo** con el filtro detenido.
 
 ## Letra y acordes
 
-Antes de pulsar **Iniciar filtro**, elegí **Español** o **English** en **Letra y acordes**. La guía analiza la voz separada con Whisper Base Q5_1 y estima los acordes de la mezcla con madmom DeepChroma y CRF, igual que en Mac. El análisis es local y necesita algunos segundos de contexto. La transcripción de canciones es aproximada.
+Elegí el **Búfer inicial** antes de activar **Letra y acordes**. Están disponibles 0, 1, 2, 3, 4 y 10 segundos. Con la guía activa se reservan al menos 4 segundos de audio procesado. **10 s** usa más contexto para Whisper y DeepChroma. HT híbrido arranca con un ciclo de 16 segundos.
+
+El acorde figura encima de la letra. La guía resalta la palabra según la hora de salida del audio y desplaza la vista para mostrar la línea anterior, la actual y las próximas disponibles. Si desplazás la vista a mano, **Volver al momento actual** reactiva el seguimiento. Al detener el filtro se guarda la guía en **Documentos → TrackSeparator → Guías**. Podés reabrirla desde **Guías guardadas…**.
+
+Whisper Base Q5_1 analiza la voz aislada y DeepChroma con CRF estima los acordes de la mezcla. El análisis es local y la transcripción de canciones es aproximada.
 
 ## Volver al audio normal
 

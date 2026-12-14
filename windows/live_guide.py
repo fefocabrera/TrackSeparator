@@ -1,5 +1,6 @@
 """Run the shared chart worker away from the audio playback thread."""
 import json
+import os
 from queue import Empty, Full, Queue
 import struct
 import subprocess
@@ -10,15 +11,20 @@ import numpy as np
 
 
 class LiveGuide:
-    def __init__(self, worker, language, report):
+    def __init__(self, worker, language, report, extended=False):
         if not worker.is_file():
             raise FileNotFoundError("Falta el motor de letra y acordes del paquete.")
         self.report = report
         self.pending = Queue(maxsize=8)
         self.cancelled = Event()
+        self.finishing = Event()
         flags = subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS
+        env = dict(os.environ, OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1", MKL_NUM_THREADS="1")
+        command = [sys.executable, "-X", "utf8", "-u", str(worker), language]
+        if extended:
+            command.append("extended")
         self.process = subprocess.Popen(
-            [sys.executable, "-X", "utf8", "-u", str(worker), language],
+            command, env=env,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, creationflags=flags)
         self.writer = Thread(target=self.write, daemon=True)
         self.reader = Thread(target=self.read, daemon=True)
@@ -41,6 +47,8 @@ class LiveGuide:
                 try:
                     frame, audio = self.pending.get(timeout=.2)
                 except Empty:
+                    if self.finishing.is_set():
+                        break
                     continue
                 self.process.stdin.write(struct.pack("<QI", frame, len(audio)))
                 self.process.stdin.write(audio.tobytes())
@@ -61,16 +69,16 @@ class LiveGuide:
                 self.cancelled.set()
                 return
             self.report("guide", result)
-        if not self.cancelled.is_set():
+        if not self.cancelled.is_set() and not self.finishing.is_set():
             self.report("guide_error", "El motor de letra y acordes se cerró.")
             self.cancelled.set()
 
     def close(self):
-        self.cancelled.set()
-        self.writer.join(timeout=1)
+        self.finishing.set()
         try:
-            self.process.wait(timeout=1)
+            self.process.wait(timeout=5)
         except subprocess.TimeoutExpired:
+            self.cancelled.set()
             self.process.terminate()
             self.process.wait()
         self.writer.join()

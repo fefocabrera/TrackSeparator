@@ -15,6 +15,7 @@ from tkinter import messagebox, ttk
 import numpy as np
 import sounddevice as sd
 from live_guide import LiveGuide
+from karaoke import KaraokeView, PlaybackClock
 
 RATE = 48000
 HOP = RATE
@@ -47,6 +48,9 @@ class Session:
     def __init__(self, source, destination, delay, report, mode, guide_language=None):
         self.source = source
         self.destination = destination
+        self.extended = bool(guide_language and delay >= 10)
+        if self.extended and not mode.get("gap") and mode["hop"] == 1:
+            mode = {**mode, "window": 4, "hop": 2}
         block_seconds = mode["window"] + mode["gap"] if mode.get("gap") else mode["hop"]
         self.delay = max(1, int(np.ceil(max(delay, 4 if guide_language else 0) / block_seconds)))
         self.mode = mode
@@ -59,6 +63,7 @@ class Session:
         self.blend = mode.get("blend", 0)
         self.guide_language = guide_language
         self.played_frames = 0
+        self.clock = PlaybackClock()
 
     def stop(self):
         self.cancelled.set()
@@ -167,12 +172,13 @@ class Session:
                         out_index = 0
                     except Empty:
                         running = False
-                        return
+                        break
                 count = min(frames - written, len(out_block) - out_index)
                 outdata[written:written + count] = out_block[out_index:out_index + count]
                 written += count
-                self.played_frames += count
                 out_index += count
+            self.clock.submit(self.played_frames, written, timing)
+            self.played_frames += written
 
         settings = sd.WasapiSettings(auto_convert=True)
 
@@ -202,7 +208,7 @@ class Session:
             if self.guide_language:
                 try:
                     guide = LiveGuide(WORKER.with_name("guide_worker.py"), self.guide_language,
-                                      self.report)
+                                      self.report, extended=self.extended)
                 except OSError as error:
                     self.report("guide_error", str(error))
                 else:
@@ -229,6 +235,8 @@ class Session:
             tail = None
             filled = 0
             fade = np.linspace(0, 1, hop_frames, dtype=np.float32)[:, None]
+            old_weight, new_weight = np.cos(fade * (np.pi / 2)), np.sin(fade * (np.pi / 2))
+            correlation = None
             hq = None
             while not self.cancelled.is_set():
                 if not errors.empty():
@@ -268,7 +276,17 @@ class Session:
                     with self.lock:
                         gains = self.gains
                     result = separate_and_analyze(window, gains, hop_frames)
-                    output = result[:hop_frames] if tail is None else tail * (1 - fade) + result[:hop_frames] * fade
+                    head = result[:hop_frames]
+                    if tail is None:
+                        output = head
+                    elif hop_frames == RATE:
+                        norm = np.linalg.norm(tail) * np.linalg.norm(head)
+                        observed = float(np.clip(np.sum(tail * head) / norm, 0, 1)) if norm > 1e-12 else 0
+                        correlation = observed if correlation is None else 0.7 * correlation + 0.3 * observed
+                        power = old_weight**2 + new_weight**2 + 2 * correlation * old_weight * new_weight
+                        output = (tail * old_weight + head * new_weight) / np.sqrt(power)
+                    else:
+                        output = tail * (1 - fade) + head * fade
                     tail = result[hop_frames:]
                     window[:hop_frames] = window[hop_frames:]
                     filled = hop_frames
@@ -290,8 +308,7 @@ class App:
         self.routing_status = tk.StringVar(value="Preparando la salida automática…")
         self.messages = Queue()
         self.closing = False
-        self.guide_segments = []
-        self.guide_error = ""
+        self.guide_enabled = False
         root.title("Spotify Stem Filter · Windows Beta")
         root.protocol("WM_DELETE_WINDOW", self.close)
         panel = ttk.Frame(root, padding=18)
@@ -302,11 +319,11 @@ class App:
             ttk.Label(panel, text=title).grid(row=row, column=0, sticky="w", pady=4)
         self.source = ttk.Combobox(panel, state="readonly", width=55)
         self.destination = ttk.Combobox(panel, state="readonly", width=55)
-        self.delay = ttk.Combobox(panel, state="readonly", values=("2 s", "4 s", "10 s"))
+        self.delay = ttk.Combobox(panel, state="readonly", values=("0 s", "1 s", "2 s", "3 s", "4 s", "10 s"))
         self.controls = (self.source, self.destination, self.delay)
         for row, control in enumerate(self.controls):
             control.grid(row=row, column=1, sticky="ew", padx=(10, 0))
-        self.delay.current(0)
+        self.delay.current(2)
         ttk.Label(panel, text="Modo").grid(row=12, column=0, sticky="w", pady=(8, 0))
         self.mode = ttk.Combobox(panel, state="readonly", values=[mode["title"] for mode in MODES])
         self.mode.grid(row=12, column=1, sticky="ew", padx=(10, 0), pady=(8, 0))
@@ -324,10 +341,11 @@ class App:
         ttk.Label(panel, text="Letra y acordes").grid(row=14, column=0, sticky="w", pady=(8, 0))
         self.guide_language.grid(row=14, column=1, sticky="ew", padx=(10, 0), pady=(8, 0))
         self.guide_language.current(0)
-        self.guide_text = tk.StringVar()
-        self.guide_row = ttk.Label(panel, textvariable=self.guide_text, wraplength=530, justify="left")
-        self.guide_row.grid(row=15, column=0, columnspan=2, sticky="w", pady=(8, 0))
-        self.guide_row.grid_remove()
+        self.guide_view = KaraokeView(panel)
+        self.guide_view.grid(row=15, column=0, columnspan=2, sticky="nsew", pady=(8, 0))
+        panel.rowconfigure(15, weight=1)
+        root.rowconfigure(0, weight=1)
+        self.guide_language.bind("<<ComboboxSelected>>", self.update_guide_controls)
         self.controls += (self.mode, self.guide_language)
         self.gains = []
         for row, name in enumerate(("Bajo", "Voz", "Otros", "Batería"), start=3):
@@ -481,6 +499,10 @@ class App:
             else:
                 widget.grid_remove()
 
+    def update_guide_controls(self, _=None):
+        state = "disabled" if self.session or self.guide_language.current() != 0 else "readonly"
+        self.delay.configure(state=state)
+
     def toggle(self):
         if self.session:
             self.status.set("Deteniendo…")
@@ -489,13 +511,9 @@ class App:
             return
         self.stop_direct()
         language = (None, "es", "en")[self.guide_language.current()]
-        self.guide_segments.clear()
-        self.guide_error = ""
+        self.guide_enabled = bool(language)
         if language:
-            self.guide_text.set("Analizando letra y acordes…")
-            self.guide_row.grid()
-        else:
-            self.guide_row.grid_remove()
+            self.guide_view.begin()
         self.session = Session(self.inputs[self.source.current()][0],
                                self.outputs[self.destination.current()][0],
                                int(self.delay.get().split()[0]),
@@ -511,15 +529,16 @@ class App:
         while not self.messages.empty():
             message, value = self.messages.get_nowait()
             if message == "guide":
-                self.guide_segments.append(value)
-                self.guide_segments = self.guide_segments[-20:]
+                self.guide_view.append(value)
                 continue
             if message == "guide_error":
-                self.guide_error = value
-                self.guide_text.set(f"Guía no disponible: {value}")
+                self.guide_view.status.set(f"Guía no disponible: {value}")
                 continue
             if message == "done":
                 self.session = None
+                if self.guide_enabled:
+                    self.guide_view.update_position(None)
+                    self.guide_view.save()
                 if self.closing:
                     self.root.destroy()
                     return
@@ -528,23 +547,15 @@ class App:
                 self.refresh_button.configure(state="normal")
                 self.direct_button.configure(state="normal")
                 self.toggle_button.configure(text="Iniciar filtro", state="normal")
-                self.guide_row.grid_remove()
+                self.update_guide_controls()
                 filter_error = self.status.get() if self.status.get().startswith("Error:") else ""
                 self.start_direct()
                 if filter_error:
                     self.status.set(f"{filter_error}\n{self.status.get()}")
             else:
                 self.status.set(f"Error: {value}" if message == "error" else value)
-        if self.session and self.guide_segments and not self.guide_error:
-            position = self.session.played_frames / RATE
-            chords = [(stamp, name) for segment in self.guide_segments
-                      for stamp, name in segment["chords"] if stamp <= position]
-            words = [word for segment in self.guide_segments for stamp, word in segment["words"]
-                     if position - 4 <= stamp <= position]
-            latest = self.guide_segments[-1]["end"]
-            chord = chords[-1][1] if chords and position <= latest + 1 else "—"
-            lyric = " ".join(words) if words else "…"
-            self.guide_text.set(f"Acorde  {chord}\nLetra  {lyric}")
+        if self.session and self.guide_enabled:
+            self.guide_view.update_position(self.session.clock.seconds())
         self.root.after(100, self.poll)
 
     def close(self):
