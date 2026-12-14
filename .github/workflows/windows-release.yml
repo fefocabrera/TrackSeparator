@@ -1,6 +1,12 @@
 name: Build Windows installer
 
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the verified packages as a Windows beta release
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -59,3 +65,38 @@ jobs:
             windows/output/*-Setup.exe
           compression-level: 0
           if-no-files-found: error
+
+  publish:
+    if: ${{ inputs.publish }}
+    needs: installer
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: trackseparator-windows
+          path: packages
+      - name: Publish Windows beta
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -eu
+          installer=$(find packages -type f -name '*-Setup.exe')
+          archive=$(find packages -type f -name '*.zip')
+          name=$(basename "$archive" .zip)
+          version=${name#Spotify-Stem-Filter-Windows-}
+          cat > release-notes.md <<'EOF'
+          Actualización para Windows 11 x64. La guía de karaoke sigue la salida de audio, muestra letra y acordes confirmados y guarda el historial. El anticipo de 10 segundos habilita análisis ampliado.
+
+          Cerrá la versión anterior antes de instalar. Descargá **Setup.exe** o extraé el ZIP portátil. Ambos requieren Python 3.12 x64 y VB-CABLE. [Guía de Windows](https://github.com/fefocabrera/TrackSeparator/blob/main/windows/README.md)
+
+          [Descarga para macOS](https://github.com/fefocabrera/TrackSeparator/releases/tag/v3.2.10-beta)
+
+          SHA-256:
+          EOF
+          sha256sum "$installer" "$archive" | sed 's#  .*/#  #' >> release-notes.md
+          gh release create "windows-v$version" "$installer#Descargar instalador Windows x64" "$archive#Descargar ZIP portátil" \
+            --target "$GITHUB_SHA" --title "Spotify Stem Filter Windows $version" \
+            --prerelease --latest=false --notes-file release-notes.md
