@@ -88,7 +88,7 @@ Se creó `Spotify-Track-Preset/Spotify Stem Filter Track.als`: una pista importa
 
 ## Windows
 
-La beta para Windows 11 x64 usa WASAPI y un cable de audio virtual para filtrar Spotify o el navegador. Consultá la [guía de Windows](windows/README.md) y descargá el instalador o el ZIP portátil desde [GitHub Releases](https://github.com/fefocabrera/TrackSeparator/releases). La beta para macOS conserva su propio DMG.
+La beta para Windows 11 x64 usa WASAPI y un cable de audio virtual para filtrar Spotify o el navegador. Consultá la [guía de Windows](windows/README.md) y descargá el instalador desde [GitHub Releases](https://github.com/fefocabrera/TrackSeparator/releases). La beta para macOS conserva su propio DMG.
 
 Después de instalar VB-CABLE, verificá que Windows conserve tus auriculares, parlantes o interfaz como salida predeterminada. TrackSeparator conecta **Google Chrome** y **Spotify** a **CABLE Input** cuando detecta audio y restaura sus salidas al cerrar normalmente. Los pasos completos están en **Cómo configurar el audio** dentro de la app.
 
@@ -102,7 +102,7 @@ El DMG interno es para **Mac Intel con macOS 15 o posterior**. Incluye el entorn
 
 1. Si recibiste un DMG, abrilo y arrastrá **Spotify Stem Filter** a **Aplicaciones**. Después intentá abrir la app desde esa carpeta.
 2. Si macOS bloquea la primera apertura, entrá a **Configuración del Sistema → Privacidad y seguridad** y elegí **Abrir de todos modos** para Spotify Stem Filter. Confirmá la apertura. macOS guarda la excepción para esa app. [Guía de Apple](https://support.apple.com/es-es/102445)
-3. Dentro de la app, hacé clic en **Iniciar filtro continuo**. Si macOS pide permiso para capturar audio del sistema, concedelo. Si macOS te pide reabrir la app para aplicar el permiso, cerrala y volvé a abrirla.
+3. Dentro de la app, hacé clic en **Iniciar filtro**. Si macOS pide permiso para capturar audio del sistema, concedelo. Si macOS te pide reabrir la app para aplicar el permiso, cerrala y volvé a abrirla.
 
 La aprobación de apertura y el permiso de captura son dos pasos distintos. La app puede solicitar el permiso de captura una vez que macOS le permite arrancar.
 

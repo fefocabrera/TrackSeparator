@@ -4,7 +4,8 @@ set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 PROJECT="$ROOT/streaming-prototype/quality-beta"
 STEMS="$ROOT/streaming-prototype/vendor/stems.cpp"
-APP="$PROJECT/output/Spotify Stem Filter 3.2.10 Beta.app"
+VERSION=$(cat "$PROJECT/VERSION")
+APP="$PROJECT/output/Spotify Stem Filter $VERSION Beta.app"
 CONTENTS="$APP/Contents"
 MACOS="$CONTENTS/MacOS"
 SDK=/Library/Developer/CommandLineTools/SDKs/MacOSX15.4.sdk
@@ -55,17 +56,17 @@ swiftc -parse-as-library -swift-version 5 \
   "$MACOS/CoreAudioTapBridgeQuality.o" \
   -o "$MACOS/SpotifyStemFilter2Beta"
 
-cat > "$CONTENTS/Info.plist" <<'PLIST'
+cat > "$CONTENTS/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
   <key>CFBundleExecutable</key><string>SpotifyStemFilter2Beta</string>
   <key>CFBundleIdentifier</key><string>com.trackseparator.SpotifyStemFilterV329Beta</string>
-  <key>CFBundleName</key><string>Spotify Stem Filter 3.2.10 Beta</string>
+  <key>CFBundleName</key><string>Spotify Stem Filter $VERSION Beta</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleVersion</key><string>3.2.10</string>
-  <key>CFBundleShortVersionString</key><string>3.2.10</string>
+  <key>CFBundleVersion</key><string>$VERSION</string>
+  <key>CFBundleShortVersionString</key><string>$VERSION</string>
   <key>LSMinimumSystemVersion</key><string>15.0</string>
   <key>NSPrincipalClass</key><string>NSApplication</string>
   <key>NSHighResolutionCapable</key><true/>
@@ -79,4 +80,4 @@ PLIST
 rm -f "$MACOS/StereoRing.o" "$MACOS/CoreAudioTapBridgeQuality.o"
 printf 'APPL????' > "$CONTENTS/PkgInfo"
 codesign --force --deep --sign - --timestamp=none "$APP"
-printf 'App beta 3.2.10 lista: %s\n' "$APP"
+printf 'App beta %s lista: %s\n' "$VERSION" "$APP"

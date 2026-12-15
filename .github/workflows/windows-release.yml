@@ -25,14 +25,34 @@ jobs:
         run: python windows/test_karaoke.py
       - name: Build package from verified Windows runtime
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          $base = 'https://github.com/fefocabrera/TrackSeparator/releases/download/windows-v0.2.0-beta/Spotify-Stem-Filter-Windows-0.2.0-beta.zip'
-          $seed = Join-Path $env:RUNNER_TEMP 'windows-runtime.zip'
-          curl.exe --fail --location --retry 2 $base --output $seed
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if ((Get-FileHash $seed).Hash.ToLowerInvariant() -ne '18f839bdcd522b633794fce843ad2382310ccba4f24b57617573637cfb6b6a27') { throw 'Runtime ZIP hash mismatch' }
+          $ErrorActionPreference = 'Stop'
+          $releases = gh api "repos/$env:GH_REPO/releases?per_page=100" | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { throw 'Could not read Windows releases' }
+          $asset = $releases |
+            Where-Object { !$_.draft -and $_.tag_name -like 'windows-v*' } |
+            ForEach-Object { $_.assets } |
+            Where-Object { $_.name -match '^Spotify-Stem-Filter-Windows-[0-9]+\.[0-9]+\.[0-9]+(-beta)?-Setup\.exe$' } |
+            Select-Object -First 1
+          if (!$asset -or $asset.digest -notmatch '^sha256:[a-f0-9]{64}$') {
+            throw 'No released Windows installer with a verified digest was found'
+          }
+          $seed = Join-Path $env:RUNNER_TEMP 'windows-runtime-Setup.exe'
+          $release = $releases | Where-Object { $_.assets.id -contains $asset.id } | Select-Object -First 1
+          gh release download $release.tag_name --pattern $asset.name --output $seed
+          if ($LASTEXITCODE -ne 0) { throw 'Could not download the seed installer' }
+          if ("sha256:$((Get-FileHash $seed).Hash.ToLowerInvariant())" -ne $asset.digest) {
+            throw 'Runtime installer hash mismatch'
+          }
           $payload = Join-Path $env:RUNNER_TEMP 'payload'
-          Expand-Archive $seed -DestinationPath $payload
+          $process = Start-Process -FilePath $seed -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=`"$payload`"" -Wait -PassThru
+          if ($process.ExitCode -ne 0 -or !(Test-Path (Join-Path $payload 'Start.cmd'))) {
+            throw "Seed installer failed: $($process.ExitCode)"
+          }
+          Get-ChildItem -LiteralPath $payload -File -Filter 'unins0*' | Remove-Item -Force
           foreach ($name in 'app.py','audio_routing.py','live_guide.py','karaoke.py','Start.cmd','requirements.txt','README.md','VERSION') {
             Copy-Item -LiteralPath (Join-Path 'windows' $name) -Destination $payload -Force
           }
@@ -60,9 +80,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: trackseparator-windows
-          path: |
-            windows/output/*.zip
-            windows/output/*-Setup.exe
+          path: windows/output/*-Setup.exe
           compression-level: 0
           if-no-files-found: error
 
@@ -84,19 +102,18 @@ jobs:
         run: |
           set -eu
           installer=$(find packages -type f -name '*-Setup.exe')
-          archive=$(find packages -type f -name '*.zip')
-          name=$(basename "$archive" .zip)
+          name=$(basename "$installer" -Setup.exe)
           version=${name#Spotify-Stem-Filter-Windows-}
           cat > release-notes.md <<'EOF'
-          Actualización para Windows 11 x64. La guía de karaoke sigue la salida de audio, muestra letra y acordes confirmados y guarda el historial. El anticipo de 10 segundos habilita análisis ampliado.
+          Actualización para Windows 11 x64. Interfaz renovada del mezclador, con faders y porcentajes visibles. No cambia el motor de separación.
 
-          Cerrá la versión anterior antes de instalar. Descargá **Setup.exe** o extraé el ZIP portátil. Ambos requieren Python 3.12 x64 y VB-CABLE. [Guía de Windows](https://github.com/fefocabrera/TrackSeparator/blob/main/windows/README.md)
+          Cerrá la versión anterior antes de instalar. Descargá **Setup.exe**. Requiere Python 3.12 x64 y VB-CABLE. [Guía de Windows](https://github.com/fefocabrera/TrackSeparator/blob/main/windows/README.md)
 
-          [Descarga para macOS](https://github.com/fefocabrera/TrackSeparator/releases/tag/v3.2.10-beta)
+          [Descarga para macOS](https://github.com/fefocabrera/TrackSeparator/releases)
 
           SHA-256:
           EOF
-          sha256sum "$installer" "$archive" | sed 's#  .*/#  #' >> release-notes.md
-          gh release create "windows-v$version" "$installer#Descargar instalador Windows x64" "$archive#Descargar ZIP portátil" \
+          sha256sum "$installer" | sed 's#  .*/#  #' >> release-notes.md
+          gh release create "windows-v$version" "$installer#Descargar instalador Windows x64" \
             --target "$GITHUB_SHA" --title "Spotify Stem Filter Windows $version" \
             --prerelease --latest=false --notes-file release-notes.md

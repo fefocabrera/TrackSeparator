@@ -6,7 +6,7 @@ Beta para Windows 11 x64 con los cuatro modos de separación y los motores de le
 
 1. Instalá [Python 3.12 x64](https://www.python.org/downloads/windows/) con el lanzador `py`.
 2. Instalá [VB-CABLE](https://vb-audio.com/Cable/) desde el sitio del fabricante. Windows pide autorización para instalar el controlador. Reiniciá si el instalador lo indica.
-3. Ejecutá **Spotify-Stem-Filter-Windows-…-Setup.exe** y después abrí **Spotify Stem Filter** desde el menú Inicio. Si preferís la versión portátil, extraé el ZIP y ejecutá **Start.cmd**. Ambos paquetes incluyen los modelos. La primera vez se instalan las dependencias de Python y se necesita Internet.
+3. Ejecutá **Spotify-Stem-Filter-Windows-…-Setup.exe** y después abrí **Spotify Stem Filter** desde el menú Inicio. El instalador incluye los modelos. La primera vez se instalan las dependencias de Python y se necesita Internet.
 4. Después del reinicio, abrí **Configuración → Sistema → Sonido** y comprobá que la salida predeterminada sea la que usabas antes de instalar el controlador. Si Windows eligió **CABLE Input**, volvé a seleccionar tu salida habitual, por ejemplo **Headphones (Realtek)**.
 
 ## Filtrar YouTube en Google Chrome o Spotify
@@ -38,7 +38,7 @@ Whisper Base Q5_1 analiza la voz aislada y DeepChroma con CRF estima los acordes
 
 ## Volver al audio normal
 
-Dejá marcada **Escuchar audio directo con el filtro detenido** para oír Chrome mientras la app está abierta. **Iniciar filtro** cambia al audio procesado y **Detener** vuelve al audio directo. Podés abrir el mezclador desde el botón **Abrir mezclador de Windows**.
+Dejá marcada **Escuchar audio directo con el filtro detenido** para oír Chrome mientras la app está abierta. **Iniciar filtro** cambia al audio procesado y **Detener** vuelve al audio directo. Podés abrir el mezclador desde el botón **Mezclador de Windows**.
 
 Al cerrar normalmente, TrackSeparator restaura las salidas anteriores de Chrome y Spotify. Si ya estaban asignados manualmente a **CABLE Input**, vuelven a **Default**. Si cerraste la app a la fuerza, volvé a abrirla para que recupere las rutas guardadas o elegí **Default** en el mezclador para recuperar el audio de inmediato.
 

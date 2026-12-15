@@ -8,12 +8,8 @@ RUNTIME="$ROOT/stemgenrt/.runtime"
 PACKAGES="$ROOT/stemgenrt/.venv-benchmark/lib/python3.12/site-packages"
 
 sh "$PROJECT/build-quality-beta.sh"
-set -- "$OUTPUT/"*Beta.app
-if [ "$#" -ne 1 ] || [ ! -d "$1" ]; then
-  echo "Dejá solo la compilación actual en $OUTPUT antes de empaquetar." >&2
-  exit 1
-fi
-SOURCE="$1"
+VERSION=$(cat "$PROJECT/VERSION")
+SOURCE="$OUTPUT/Spotify Stem Filter $VERSION Beta.app"
 NAME=$(basename "$SOURCE" .app)
 STAGE=$(mktemp -d "${TMPDIR:-/tmp}/trackseparator-dmg.XXXXXXXX")
 trap 'rm -rf "$STAGE"' EXIT
