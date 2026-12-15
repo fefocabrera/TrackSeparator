@@ -299,6 +299,49 @@ class Session:
                     self.report("status", "Filtro activo. Ajustá los instrumentos durante la reproducción.")
 
 
+def studio_theme(root):
+    """Use Tk's portable theme instead of inheriting Windows' light widgets."""
+    style = ttk.Style(root)
+    style.theme_use("clam")
+    base, panel, control, border = "#101012", "#18181b", "#222225", "#2e2e32"
+    ink, muted, copper = "#f1eeeb", "#aaa6a3", "#d98957"
+    root.configure(background=base)
+    root.option_add("*TCombobox*Listbox.background", control)
+    root.option_add("*TCombobox*Listbox.foreground", ink)
+    root.option_add("*TCombobox*Listbox.selectBackground", copper)
+    root.option_add("*TCombobox*Listbox.selectForeground", "#16110e")
+    style.configure(".", background=panel, foreground=ink, font=("Segoe UI", 10),
+                    bordercolor=border, lightcolor=border, darkcolor=border, troughcolor=control,
+                    focuscolor=copper)
+    style.configure("Studio.TFrame", background=base)
+    style.configure("Heading.TLabel", font=("Segoe UI", 18, "bold"), background=base)
+    style.configure("Subtitle.TLabel", foreground=muted, background=base)
+    style.configure("Section.TLabel", font=("Segoe UI", 11, "bold"))
+    style.configure("Muted.TLabel", foreground=muted)
+    style.configure("TButton", background=control, padding=(10, 5))
+    style.map("TButton", background=[("pressed", "#303034"), ("active", "#2e2e32")],
+              foreground=[("disabled", "#777477")], bordercolor=[("focus", copper)])
+    style.configure("Primary.TButton", background=copper, foreground="#16110e",
+                    focuscolor="#16110e", font=("Segoe UI", 10, "bold"), padding=(15, 8))
+    style.map("Primary.TButton",
+              background=[("disabled", control), ("pressed", "#c37949"), ("active", "#e29c6d")],
+              foreground=[("disabled", muted)], bordercolor=[("focus", ink)])
+    style.configure("TCombobox", background=control, fieldbackground=control, arrowcolor=ink,
+                    selectbackground=control, selectforeground=ink, padding=(6, 4))
+    style.map("TCombobox", fieldbackground=[("readonly", control), ("disabled", panel)],
+              foreground=[("disabled", "#817d80")], bordercolor=[("focus", copper)])
+    style.configure("TCheckbutton", indicatorbackground=control)
+    style.map("TCheckbutton", background=[("active", panel)],
+              indicatorbackground=[("selected", copper)], foreground=[("disabled", muted)])
+
+
+def section(parent, title):
+    frame = ttk.Frame(parent, padding=(14, 9), relief="solid", borderwidth=1)
+    ttk.Label(frame, text=title, style="Section.TLabel").grid(
+        row=0, column=0, columnspan=3, sticky="w", pady=(0, 4))
+    return frame
+
+
 class App:
     def __init__(self, root):
         self.root = root
@@ -309,70 +352,95 @@ class App:
         self.messages = Queue()
         self.closing = False
         self.guide_enabled = False
-        root.title("Spotify Stem Filter · Windows Beta")
+        root.title("Track Separator")
         root.protocol("WM_DELETE_WINDOW", self.close)
-        panel = ttk.Frame(root, padding=18)
+        studio_theme(root)
+        root.geometry("820x775")
+        root.minsize(650, 655)
+        panel = ttk.Frame(root, padding=(18, 12), style="Studio.TFrame")
         panel.grid(sticky="nsew")
-        panel.columnconfigure(1, weight=1)
+        panel.columnconfigure(0, weight=1)
+        panel.rowconfigure(3, weight=1)
         root.columnconfigure(0, weight=1)
-        for row, title in enumerate(("Cable virtual", "Salida física", "Búfer inicial")):
-            ttk.Label(panel, text=title).grid(row=row, column=0, sticky="w", pady=4)
-        self.source = ttk.Combobox(panel, state="readonly", width=55)
-        self.destination = ttk.Combobox(panel, state="readonly", width=55)
-        self.delay = ttk.Combobox(panel, state="readonly", values=("0 s", "1 s", "2 s", "3 s", "4 s", "10 s"))
-        self.controls = (self.source, self.destination, self.delay)
-        for row, control in enumerate(self.controls):
-            control.grid(row=row, column=1, sticky="ew", padx=(10, 0))
-        self.delay.current(2)
-        ttk.Label(panel, text="Modo").grid(row=12, column=0, sticky="w", pady=(8, 0))
-        self.mode = ttk.Combobox(panel, state="readonly", values=[mode["title"] for mode in MODES])
-        self.mode.grid(row=12, column=1, sticky="ew", padx=(10, 0), pady=(8, 0))
-        self.mode.current(0)
-        self.blend = tk.DoubleVar(value=next(mode["blend"] for mode in MODES if mode.get("gap")))
-        self.blend_label = ttk.Label(panel, text="Mezcla XUMX ↔ HTDemucs")
-        self.blend_label.grid(row=13, column=0, sticky="w", pady=(8, 0))
-        self.blend_control = ttk.Scale(panel, from_=0, to=1, variable=self.blend,
-                                       command=self.update_gains)
-        self.blend_control.grid(row=13, column=1, sticky="ew", padx=(10, 0), pady=(8, 0))
-        self.mode.bind("<<ComboboxSelected>>", self.update_mode)
-        self.update_mode()
-        self.guide_language = ttk.Combobox(
-            panel, state="readonly", values=("Desactivada", "Español", "English"))
-        ttk.Label(panel, text="Letra y acordes").grid(row=14, column=0, sticky="w", pady=(8, 0))
-        self.guide_language.grid(row=14, column=1, sticky="ew", padx=(10, 0), pady=(8, 0))
-        self.guide_language.current(0)
-        self.guide_view = KaraokeView(panel)
-        self.guide_view.grid(row=15, column=0, columnspan=2, sticky="nsew", pady=(8, 0))
-        panel.rowconfigure(15, weight=1)
         root.rowconfigure(0, weight=1)
-        self.guide_language.bind("<<ComboboxSelected>>", self.update_guide_controls)
-        self.controls += (self.mode, self.guide_language)
-        self.gains = []
-        for row, name in enumerate(("Bajo", "Voz", "Otros", "Batería"), start=3):
-            ttk.Label(panel, text=name).grid(row=row, column=0, sticky="w")
-            value = tk.DoubleVar(value=1)
-            self.gains.append(value)
-            ttk.Scale(panel, from_=0, to=1, variable=value, command=self.update_gains).grid(
-                row=row, column=1, sticky="ew", padx=(10, 0), pady=6)
-        self.status = tk.StringVar()
-        ttk.Label(panel, textvariable=self.status, wraplength=560).grid(
-            row=7, column=0, columnspan=2, sticky="w", pady=8)
-        self.refresh_button = ttk.Button(panel, text="Actualizar dispositivos", command=self.refresh)
-        self.refresh_button.grid(row=8, column=0)
-        self.toggle_button = ttk.Button(panel, text="Iniciar filtro", command=self.toggle)
-        self.toggle_button.grid(row=8, column=1, sticky="e")
-        ttk.Button(panel, text="Cómo configurar el audio", command=self.show_audio_help).grid(
-            row=9, column=0, columnspan=2, sticky="w", pady=(10, 0))
-        ttk.Button(panel, text="Abrir mezclador de Windows",
-                   command=lambda: os.startfile("ms-settings:apps-volume")).grid(
-            row=9, column=1, sticky="e", pady=(10, 0))
+
+        header = ttk.Frame(panel, style="Studio.TFrame")
+        header.grid(row=0, sticky="ew", pady=(0, 10))
+        header.columnconfigure(1, weight=1)
+        mark = tk.Canvas(header, width=27, height=27, background="#101012", highlightthickness=0)
+        for index, height in enumerate((9, 17, 23, 13)):
+            left = 2 + index * 6
+            mark.create_rectangle(left, 25 - height, left + 3, 25, fill="#d98957", width=0)
+        mark.grid(row=0, column=0, rowspan=2, sticky="w", padx=(0, 10))
+        ttk.Label(header, text="Track Separator", style="Heading.TLabel").grid(row=0, column=1, sticky="w")
+        ttk.Label(header, text="Mezclador en vivo", style="Subtitle.TLabel").grid(row=1, column=1, sticky="w")
+        self.toggle_button = ttk.Button(header, text="Iniciar filtro", command=self.toggle,
+                                        style="Primary.TButton")
+        self.toggle_button.grid(row=0, column=2, rowspan=2, sticky="e")
+
+        audio = section(panel, "Audio")
+        audio.grid(row=1, sticky="ew", pady=(0, 8))
+        audio.columnconfigure(1, weight=1)
+        self.source = ttk.Combobox(audio, state="readonly", width=28)
+        self.destination = ttk.Combobox(audio, state="readonly", width=28)
+        self.delay = ttk.Combobox(audio, state="readonly", values=("0 s", "1 s", "2 s", "3 s", "4 s", "10 s"))
+        self.mode = ttk.Combobox(audio, state="readonly", values=[mode["title"] for mode in MODES])
+        self.controls = (self.source, self.destination, self.mode, self.delay)
+        for row, (title, control) in enumerate(zip(("Cable virtual", "Salida física", "Modo", "Búfer inicial"),
+                                                    self.controls), start=1):
+            ttk.Label(audio, text=title).grid(row=row, column=0, sticky="w")
+            control.grid(row=row, column=1, sticky="ew", padx=(14, 0), pady=1)
+        self.delay.current(2)
+        self.mode.current(0)
+        tools = ttk.Frame(audio)
+        tools.grid(row=1, column=2, rowspan=4, sticky="n", padx=(10, 0))
+        self.refresh_button = ttk.Button(tools, text="Actualizar dispositivos", command=self.refresh)
+        self.refresh_button.pack(fill="x")
+        ttk.Button(tools, text="Cómo configurar el audio", command=self.show_audio_help).pack(fill="x")
+        ttk.Button(tools, text="Mezclador de Windows",
+                   command=lambda: os.startfile("ms-settings:apps-volume")).pack(fill="x")
         self.direct_enabled = tk.BooleanVar(value=True)
         self.direct_button = ttk.Checkbutton(
-            panel, text="Escuchar audio directo con el filtro detenido",
+            audio, text="Escuchar audio directo con el filtro detenido",
             variable=self.direct_enabled, command=self.start_direct)
-        self.direct_button.grid(row=10, column=0, columnspan=2, sticky="w", pady=(8, 0))
-        ttk.Label(panel, textvariable=self.routing_status, wraplength=560).grid(
-            row=11, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        self.direct_button.grid(row=5, column=0, columnspan=3, sticky="w", pady=(3, 0))
+
+        mixer = section(panel, "Mezcla de pistas")
+        mixer.grid(row=2, sticky="ew", pady=(0, 8))
+        mixer.columnconfigure(1, weight=1)
+        self.gains = []
+        for row, name in enumerate(("Bajo", "Voz", "Otros", "Batería"), start=1):
+            ttk.Label(mixer, text=name, width=12).grid(row=row, column=0, sticky="w")
+            value = tk.DoubleVar(value=1)
+            self.gains.append(value)
+            self.slider(mixer, value, row)
+        self.blend = tk.DoubleVar(value=next(mode["blend"] for mode in MODES if mode.get("gap")))
+        self.blend_label = ttk.Label(mixer, text="Mezcla híbrida")
+        self.blend_label.grid(row=5, column=0, sticky="w")
+        self.blend_control, self.blend_readout = self.slider(mixer, self.blend, 5)
+        self.mode.bind("<<ComboboxSelected>>", self.update_mode)
+        self.update_mode()
+
+        guide = section(panel, "Letra y acordes")
+        guide.grid(row=3, sticky="nsew")
+        guide.columnconfigure(0, weight=1)
+        guide.rowconfigure(1, weight=1)
+        self.guide_language = ttk.Combobox(
+            guide, state="readonly", values=("Desactivada", "Español", "English"), width=14)
+        self.guide_language.grid(row=0, column=2, sticky="e", pady=(0, 4))
+        self.guide_language.current(0)
+        self.guide_language.bind("<<ComboboxSelected>>", self.update_guide_controls)
+        self.controls += (self.guide_language,)
+        self.guide_view = KaraokeView(guide)
+        self.guide_view.grid(row=1, column=0, columnspan=3, sticky="nsew")
+
+        self.status = tk.StringVar()
+        for row, variable in enumerate((self.status, self.routing_status), start=4):
+            label = ttk.Label(panel, textvariable=variable, style="Subtitle.TLabel", wraplength=595)
+            label.grid(row=row, sticky="w", pady=(4, 0))
+            panel.bind("<Configure>",
+                       lambda event, label=label: label.configure(wraplength=max(240, event.width - 40)),
+                       add="+")
         for box in (self.source, self.destination):
             box.bind("<<ComboboxSelected>>", lambda _: self.start_direct())
         self.refresh()
@@ -384,6 +452,30 @@ class App:
         if self.routing is not None:
             self.update_routing()
         root.after(100, self.poll)
+
+    def slider(self, parent, value, row):
+        percent = tk.StringVar(value=f"{value.get():.0%}")
+
+        def changed(*_):
+            percent.set(f"{value.get():.0%}")
+
+        value.trace_add("write", changed)
+        scale = tk.Scale(parent, variable=value, from_=0, to=1, resolution=-1,
+                         orient="horizontal", showvalue=False, highlightthickness=1,
+                         highlightbackground="#18181b", highlightcolor="#d98957",
+                         background="#d98957", activebackground="#e29c6d",
+                         troughcolor="#222225", relief="flat", sliderrelief="flat",
+                         sliderlength=12, width=7, borderwidth=0, takefocus=True,
+                         command=self.update_gains)
+        scale.grid(row=row, column=1, sticky="ew", padx=(14, 10), pady=5)
+        for key, delta in (("<Left>", -.01), ("<Right>", .01), ("<Down>", -.01), ("<Up>", .01)):
+            def step(_, delta=delta):
+                scale.set(max(0., min(1., value.get() + delta)))
+                return "break"
+            scale.bind(key, step)
+        readout = ttk.Label(parent, textvariable=percent, width=5, anchor="e", style="Muted.TLabel")
+        readout.grid(row=row, column=2, sticky="e")
+        return scale, readout
 
     def update_routing(self):
         if self.closing:
@@ -493,7 +585,7 @@ class App:
                 self.session.blend = self.blend.get()
 
     def update_mode(self, _=None):
-        for widget in (self.blend_label, self.blend_control):
+        for widget in (self.blend_label, self.blend_control, self.blend_readout):
             if MODES[self.mode.current()].get("gap"):
                 widget.grid()
             else:

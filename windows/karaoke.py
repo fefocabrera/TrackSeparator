@@ -117,20 +117,24 @@ class KaraokeView(ttk.Frame):
         self.columnconfigure(0, weight=1)
         self.rowconfigure(1, weight=1)
         controls = ttk.Frame(self)
-        controls.grid(row=0, column=0, columnspan=2, sticky="ew")
+        controls.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 5))
         ttk.Button(controls, text="Volver al momento actual", command=self.resume).pack(side="left")
         ttk.Button(controls, text="Guías guardadas…", command=self.open).pack(side="left", padx=6)
-        self.status = tk.StringVar()
+        self.status = tk.StringVar(value="Activá la guía para seguir la canción.")
         ttk.Label(controls, textvariable=self.status, wraplength=325).pack(side="left", padx=6)
-        self.text = tk.Text(self, height=12, width=76, font=("Consolas", 11), wrap="none",
+        self.text = tk.Text(self, height=4, width=1, font=("Consolas", 11), wrap="none",
+                            background="#101012", foreground="#f1eeeb", insertbackground="#f1eeeb",
+                            selectbackground="#433024", selectforeground="#f1eeeb",
+                            highlightbackground="#2e2e32", highlightcolor="#d98957",
+                            highlightthickness=1, borderwidth=0, padx=10, pady=8,
                             state="disabled", takefocus=True)
         scroll = ttk.Scrollbar(self, command=self.manual_scroll)
         self.text.configure(yscrollcommand=scroll.set)
         self.text.grid(row=1, column=0, sticky="nsew")
         scroll.grid(row=1, column=1, sticky="ns")
-        self.text.tag_configure("current", background="#dcecff")
-        self.text.tag_configure("word", background="#2462a7", foreground="white")
-        self.text.tag_configure("chord", foreground="#244d7d")
+        self.text.tag_configure("current", background="#30231d")
+        self.text.tag_configure("word", background="#d98957", foreground="#16110e")
+        self.text.tag_configure("chord", foreground="#d98957")
         for event in ("<MouseWheel>", "<Button-4>", "<Button-5>", "<Prior>", "<Next>", "<Up>", "<Down>"):
             self.text.bind(event, self.pause_follow, add="+")
 

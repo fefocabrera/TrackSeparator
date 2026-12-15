@@ -719,6 +719,77 @@ private final class SpotifyFilterEngine {
     }
 }
 
+private enum Studio {
+    static let background = color(0x101012)
+    static let panel = color(0x18181b)
+    static let control = color(0x222225)
+    static let rail = color(0x3c3b40)
+    static let rule = color(0x2e2e32)
+    static let text = color(0xf1eeeb)
+    static let secondary = color(0xaaa6a3)
+    static let faderFill = color(0x845638)
+    static let copper = color(0xd98957)
+    static let pressed = color(0xc27547)
+    static let onCopper = color(0x16110e)
+    static let guideHighlight = color(0x523629)
+
+    static func color(_ rgb: UInt32) -> NSColor {
+        NSColor(srgbRed: CGFloat((rgb >> 16) & 255) / 255,
+                green: CGFloat((rgb >> 8) & 255) / 255,
+                blue: CGFloat(rgb & 255) / 255, alpha: 1)
+    }
+}
+
+private final class StudioMark: NSView {
+    override func draw(_ dirtyRect: NSRect) {
+        Studio.copper.setFill()
+        for (index, height) in [CGFloat(8), 17, 12, 6].enumerated() {
+            let bar = NSRect(x: CGFloat(index) * 5 + 1,
+                             y: (bounds.height - height) / 2, width: 2, height: height)
+            NSBezierPath(roundedRect: bar, xRadius: 1, yRadius: 1).fill()
+        }
+    }
+}
+
+private final class StudioFaderCell: NSSliderCell {
+    override func drawBar(inside rect: NSRect, flipped: Bool) {
+        let center = knobRect(flipped: flipped)
+        let rail = NSRect(x: rect.minX, y: center.midY - 2, width: rect.width, height: 4)
+        Studio.rail.setFill()
+        NSBezierPath(roundedRect: rail, xRadius: 2, yRadius: 2).fill()
+        guard isEnabled else { return }
+        let width = min(rail.width, max(0, center.midX - rail.minX))
+        guard width > 0 else { return }
+        Studio.faderFill.setFill()
+        let fill = NSRect(x: rail.minX, y: rail.minY, width: width, height: rail.height)
+        NSBezierPath(roundedRect: fill, xRadius: 2, yRadius: 2).fill()
+    }
+
+    override func drawKnob(_ knobRect: NSRect) {
+        (isEnabled ? Studio.copper : Studio.secondary).setFill()
+        let size: CGFloat = 12
+        NSBezierPath(ovalIn: NSRect(x: knobRect.midX - size / 2, y: knobRect.midY - size / 2,
+                                    width: size, height: size)).fill()
+    }
+}
+
+private final class StudioActionCell: NSButtonCell {
+    override func drawBezel(withFrame frame: NSRect, in controlView: NSView) {
+        let fill = !isEnabled ? Studio.control : isHighlighted ? Studio.pressed : Studio.copper
+        fill.setFill()
+        NSBezierPath(roundedRect: frame.insetBy(dx: 0, dy: 1), xRadius: 6, yRadius: 6).fill()
+    }
+
+    override func drawTitle(_ title: NSAttributedString, withFrame frame: NSRect,
+                            in controlView: NSView) -> NSRect {
+        let styled = NSMutableAttributedString(attributedString: title)
+        styled.addAttributes([.foregroundColor: isEnabled ? Studio.onCopper : Studio.secondary,
+                              .font: NSFont.systemFont(ofSize: 13, weight: .semibold)],
+                             range: NSRange(location: 0, length: styled.length))
+        return super.drawTitle(styled, withFrame: frame, in: controlView)
+    }
+}
+
 private final class GuideScrollView: NSScrollView {
     var onManualScroll: (() -> Void)?
 
@@ -746,7 +817,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func updateStatus(_ text:String, running:Bool) {
         status.stringValue = text
-        startButton.title = running ? "Detener" : "Iniciar filtro continuo"
+        status.toolTip = text
+        startButton.title = running ? "Detener" : "Iniciar filtro"
         let preparing = text.hasPrefix("Preparando")
         if !running && !preparing {
             sessionActive = false
@@ -760,8 +832,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         devicePicker.isEnabled = !sessionActive
         lead.isEnabled = guideSwitch.state == .off
     }
-    private let status = NSTextField(labelWithString: "Elegí qué fuentes bajar y activá el filtro continuo.")
-    private let startButton = NSButton(title: "Iniciar filtro continuo", target: nil, action: nil)
+    private let status = NSTextField(wrappingLabelWithString: "Elegí una salida e iniciá el filtro.")
+    private let startButton = NSButton(title: "Iniciar filtro", target: nil, action: nil)
     private let guideSwitch = NSButton(checkboxWithTitle:"Letra y acordes", target:nil, action:nil)
     private let language = NSPopUpButton()
     private let guideText = NSTextView()
@@ -772,6 +844,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     private var follow = true
     private var archived = false
     private var lastRange:NSRange?
+    private var gainReadouts: [NSTextField] = []
+    private let guideEmpty = "Activá la guía para seguir la canción."
     @objc private func guideChanged() {
         lead.isEnabled = guideSwitch.state == .off
         archived=false
@@ -789,14 +863,17 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     }
     private func refreshGuide() {
         guard !archived else { return }
-        let (text,range)=engine.guide.display(engine.playbackSeconds())
+        let (display,range)=engine.guide.display(engine.playbackSeconds())
+        let text = display.isEmpty
+            ? (guideSwitch.state == .on ? "La guía aparecerá cuando se analice la canción." : guideEmpty)
+            : display
         if guideText.string == text && range == lastRange { return }
         let viewport = scroll.contentView
         let oldOrigin = viewport.bounds.origin
         if guideText.string != text { guideText.string=text }
         guideText.textStorage?.removeAttribute(.backgroundColor,range:NSRange(location:0,length:(text as NSString).length))
         if let range {
-            guideText.textStorage?.addAttribute(.backgroundColor,value:NSColor.selectedTextBackgroundColor,range:range)
+            guideText.textStorage?.addAttribute(.backgroundColor,value:Studio.guideHighlight,range:range)
             if follow, let layout = guideText.layoutManager, let container = guideText.textContainer {
                 layout.ensureLayout(for: container)
                 let height = layout.usedRect(for:container).maxY + 2 * guideText.textContainerInset.height
@@ -822,6 +899,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     }
     private var outputDevices: [OutputDevice] = []
     private var sliders: [NSSlider] = []
+    private var hybridRow: NSStackView?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let menu = NSMenu()
@@ -874,99 +952,207 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         if outputDevices.indices.contains(index) { selectedOutputUID = outputDevices[index].uid }
     }
 
-    private func buildWindow() {
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 680, height: 745),
-                          styleMask: [.titled, .closable, .miniaturizable],
-                          backing: .buffered, defer: false)
-        window.title = "Spotify Stem Filter 3.2.10 Beta"
-        window.center()
-        let root = NSStackView()
-        root.orientation = .vertical
-        root.alignment = .leading
-        root.spacing = 14
-        root.edgeInsets = NSEdgeInsets(top: 22, left: 24, bottom: 22, right: 24)
-        root.translatesAutoresizingMaskIntoConstraints = false
-        window.contentView?.addSubview(root)
-        NSLayoutConstraint.activate([
-            root.leadingAnchor.constraint(equalTo: window.contentView!.leadingAnchor),
-            root.trailingAnchor.constraint(equalTo: window.contentView!.trailingAnchor),
-            root.topAnchor.constraint(equalTo: window.contentView!.topAnchor),
-            root.bottomAnchor.constraint(lessThanOrEqualTo: window.contentView!.bottomAnchor),
-        ])
-        let title = NSTextField(labelWithString: "Prueba de mezcla de separadores")
-        title.font = .boldSystemFont(ofSize: 22)
-        root.addArrangedSubview(title)
-        let help = NSTextField(wrappingLabelWithString: "Fluido usa ventanas XUMX de 2 s, entrega cada 1 s y ajusta el fundido según la similitud entre ventanas para estabilizar el nivel. Intermedio usa ventanas de 4 s y entrega cada 2 s. Captura y silencia Spotify y procesos de Safari/WebKit; Ableton queda fuera.")
-        help.maximumNumberOfLines = 4
-        root.addArrangedSubview(help)
-        devicePicker.target = self
-        devicePicker.action = #selector(outputChanged)
-        let deviceRow = NSStackView(views: [NSTextField(labelWithString: "Salida"), devicePicker])
-        deviceRow.orientation = .horizontal
-        deviceRow.spacing = 10
-        root.addArrangedSubview(deviceRow)
-        let modeLabel = NSTextField(labelWithString: "Modo")
-        modeLabel.widthAnchor.constraint(equalToConstant: 82).isActive = true
-        modePicker.addItems(withTitles: separationModes.map(\.title))
-        modePicker.selectItem(at: 3)
-        modePicker.target = self
-        modePicker.action = #selector(modeChanged)
-        let modeRow = NSStackView(views: [modeLabel, modePicker])
-        modeRow.orientation = .horizontal
-        modeRow.spacing = 8
-        root.addArrangedSubview(modeRow)
-        let names = ["Bajo", "Voz", "Otros", "Batería", "Mezcla v1.0 ↔ HTDemucs"]
-        for (index, name) in names.enumerated() {
-            let label = NSTextField(labelWithString: name)
-            label.widthAnchor.constraint(equalToConstant: index == 4 ? 155 : 82).isActive = true
-            let initialValue = index == 4 ? Double(separationModes[2].blend ?? 0) : 1.0
-            let slider = NSSlider(value: initialValue, minValue: 0, maxValue: 1, target: self, action: #selector(gainChanged(_:)))
-            slider.isContinuous = true
-            slider.tag = index
-            slider.numberOfTickMarks = 0
-            slider.widthAnchor.constraint(greaterThanOrEqualToConstant: 280).isActive = true
-            sliders.append(slider)
-            let value = NSTextField(labelWithString: index == 4 ? "25%" : "100%")
-            value.widthAnchor.constraint(equalToConstant: 48).isActive = true
-            let row = NSStackView(views: [label, slider, value])
-            row.orientation = .horizontal
-            row.spacing = 8
-            root.addArrangedSubview(row)
+    private func label(_ text: String, size: CGFloat = 13,
+                       weight: NSFont.Weight = .regular, color: NSColor = Studio.text) -> NSTextField {
+        let field = NSTextField(labelWithString: text)
+        field.font = .systemFont(ofSize: size, weight: weight)
+        field.textColor = color
+        return field
+    }
+
+    private func row(_ views: [NSView], spacing: CGFloat = 10) -> NSStackView {
+        let stack = NSStackView(views: views)
+        stack.orientation = .horizontal
+        stack.alignment = .centerY
+        stack.spacing = spacing
+        return stack
+    }
+
+    private func column(_ views: [NSView] = [], spacing: CGFloat = 8) -> NSStackView {
+        let stack = NSStackView(views: views)
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = spacing
+        return stack
+    }
+
+    private func span(_ view: NSView, in stack: NSStackView) {
+        stack.addArrangedSubview(view)
+        view.widthAnchor.constraint(equalTo: stack.widthAnchor,
+            constant: -stack.edgeInsets.left - stack.edgeInsets.right).isActive = true
+    }
+
+    private func panel() -> NSStackView {
+        let stack = column()
+        stack.wantsLayer = true
+        stack.layer?.backgroundColor = Studio.panel.cgColor
+        stack.layer?.cornerRadius = 6
+        stack.edgeInsets = NSEdgeInsets(top: 12, left: 14, bottom: 12, right: 14)
+        stack.setContentHuggingPriority(.required, for: .vertical)
+        return stack
+    }
+
+    private func preparePicker(_ picker: NSPopUpButton, label: String, target: Selector?) {
+        picker.bezelStyle = .rounded
+        picker.font = .systemFont(ofSize: 12)
+        picker.setAccessibilityLabel(label)
+        picker.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        if let target {
+            picker.target = self
+            picker.action = target
         }
-        sliders[4].isEnabled = false
-        status.maximumNumberOfLines = 4
-        status.lineBreakMode = .byWordWrapping
-        status.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        root.addArrangedSubview(status)
+    }
+
+    private func setting(_ text: String, control: NSView) -> NSStackView {
+        let caption = label(text, size: 12, color: Studio.secondary)
+        caption.widthAnchor.constraint(equalToConstant: 58).isActive = true
+        return row([caption, control])
+    }
+
+    private func buildWindow() {
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 675),
+                          styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                          backing: .buffered, defer: false)
+        window.title = "Track Separator"
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.backgroundColor = Studio.background
+        window.contentMinSize = NSSize(width: 620, height: 590)
+        window.center()
+        guard let content = window.contentView else { return }
+        content.wantsLayer = true
+        content.layer?.backgroundColor = Studio.background.cgColor
+
+        let root = column(spacing: 10)
+        root.edgeInsets = NSEdgeInsets(top: 18, left: 20, bottom: 14, right: 20)
+        root.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(root)
+        NSLayoutConstraint.activate([
+            root.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            root.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            root.topAnchor.constraint(equalTo: content.topAnchor),
+            root.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+        ])
+
+        let mark = StudioMark()
+        mark.widthAnchor.constraint(equalToConstant: 21).isActive = true
+        mark.heightAnchor.constraint(equalToConstant: 24).isActive = true
+        mark.setAccessibilityElement(false)
+        let identity = column([
+            label("Track Separator", size: 22, weight: .semibold),
+            label("Mezclador en vivo", size: 12, color: Studio.secondary),
+        ], spacing: 2)
+        let actionCell = StudioActionCell(textCell: "Iniciar filtro")
+        actionCell.bezelStyle = .rounded
+        actionCell.setButtonType(.momentaryPushIn)
+        startButton.cell = actionCell
         startButton.target = self
         startButton.action = #selector(toggleFilter)
-        startButton.bezelStyle = .rounded
-        root.addArrangedSubview(startButton)
-        language.addItems(withTitles:["Español","English"])
-        for control in [guideSwitch as NSControl, language as NSControl] { control.target=self; control.action = #selector(guideChanged) }
-        lead.addItems(withTitles:["Sin espera extra","Anticipo 1 s","Anticipo 2 s","Anticipo 3 s","Anticipo 4 s","Anticipo 10 s · análisis ampliado"])
-        lead.selectItem(at:4)
-        lead.toolTip="Desmarcá Letra y acordes para cambiar el anticipo del próximo inicio."
+        startButton.widthAnchor.constraint(equalToConstant: 126).isActive = true
+        startButton.heightAnchor.constraint(equalToConstant: 34).isActive = true
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        span(row([mark, identity, spacer, startButton]), in: root)
+
+        let audio = panel()
+        let audioTitle = label("Audio", size: 15, weight: .semibold)
+        audioTitle.toolTip = "El filtro captura Spotify y Safari/WebKit. No captura Ableton."
+        audio.addArrangedSubview(audioTitle)
+        preparePicker(devicePicker, label: "Salida", target: #selector(outputChanged))
+        modePicker.addItems(withTitles: separationModes.map(\.title))
+        modePicker.selectItem(at: 3)
+        modePicker.toolTip = "Fluido: ventanas de 2 s, entrega cada 1 s. Intermedio: ventanas de 4 s, entrega cada 2 s."
+        preparePicker(modePicker, label: "Modo", target: #selector(modeChanged))
+        span(setting("Salida", control: devicePicker), in: audio)
+        span(setting("Modo", control: modePicker), in: audio)
+        span(audio, in: root)
+
+        let mixer = panel()
+        mixer.addArrangedSubview(label("Mezcla de pistas", size: 15, weight: .semibold))
+        let names = ["Bajo", "Voz", "Otros", "Batería", "Mezcla híbrida"]
+        for (index, name) in names.enumerated() {
+            let caption = label(name, weight: .medium)
+            caption.widthAnchor.constraint(equalToConstant: 97).isActive = true
+            let slider = NSSlider()
+            slider.cell = StudioFaderCell()
+            slider.minValue = 0
+            slider.maxValue = 1
+            slider.doubleValue = index == 4 ? Double(separationModes[2].blend ?? 0) : 1
+            slider.target = self
+            slider.action = #selector(gainChanged(_:))
+            slider.isContinuous = true
+            slider.tag = index
+            slider.setAccessibilityLabel(name)
+            slider.setContentHuggingPriority(.defaultLow, for: .horizontal)
+            slider.heightAnchor.constraint(equalToConstant: 24).isActive = true
+            let value = label(gainText(slider), size: 12, color: Studio.secondary)
+            value.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+            value.alignment = .right
+            value.widthAnchor.constraint(equalToConstant: 44).isActive = true
+            let track = row([caption, slider, value])
+            sliders.append(slider)
+            gainReadouts.append(value)
+            span(track, in: mixer)
+            if index == 4 { hybridRow = track }
+        }
+        modeChanged()
+        span(mixer, in: root)
+
+        let guide = panel()
+        guide.setContentHuggingPriority(.defaultLow, for: .vertical)
+        guide.addArrangedSubview(label("Letra y acordes", size: 15, weight: .semibold))
+        guideSwitch.title = "Activar guía"
+        language.addItems(withTitles: ["Español", "English"])
+        guideSwitch.target = self
+        guideSwitch.action = #selector(guideChanged)
+        preparePicker(language, label: "Idioma de la guía", target: #selector(guideChanged))
+        lead.addItems(withTitles: ["Sin espera extra", "Anticipo 1 s", "Anticipo 2 s",
+                                   "Anticipo 3 s", "Anticipo 4 s", "Anticipo 10 s · análisis ampliado"])
+        lead.selectItem(at: 4)
+        preparePicker(lead, label: "Anticipo", target: nil)
+        lead.toolTip = "Desmarcá Activar guía para cambiar el anticipo del próximo inicio."
         lead.isEnabled = guideSwitch.state == .off
-        root.addArrangedSubview(NSStackView(views:[guideSwitch,language,lead]))
-        root.addArrangedSubview(NSStackView(views:[
-            NSButton(title:"Guías guardadas…",target:self,action:#selector(history)),
-            NSButton(title:"Volver al momento actual",target:self,action:#selector(resumeGuide))]))
-        guideText.isEditable=false
-        guideText.font = .monospacedSystemFont(ofSize:14,weight:.regular)
-        guideText.isVerticallyResizable=true
-        guideText.isHorizontallyResizable=false
-        guideText.textContainer?.widthTracksTextView=true
-        guideText.textContainer?.heightTracksTextView=false
-        guideText.textContainerInset = NSSize(width:8,height:75)
-        guideText.autoresizingMask=[.width]
-        scroll.documentView=guideText
-        scroll.hasVerticalScroller=true
-        root.addArrangedSubview(scroll)
-        scroll.widthAnchor.constraint(equalTo:root.widthAnchor,constant:-48).isActive=true
-        scroll.heightAnchor.constraint(equalToConstant:150).isActive=true
-        scroll.onManualScroll = { [weak self] in self?.follow=false }
-        Timer.scheduledTimer(withTimeInterval:0.25,repeats:true) { [weak self] _ in self?.refreshGuide() }
+        guide.addArrangedSubview(row([guideSwitch, language, lead]))
+        let history = NSButton(title: "Guías guardadas…", target: self, action: #selector(history))
+        let follow = NSButton(title: "Volver al momento actual", target: self, action: #selector(resumeGuide))
+        for button in [history, follow] {
+            button.bezelStyle = .rounded
+            button.font = .systemFont(ofSize: 12)
+        }
+        guide.addArrangedSubview(row([history, follow]))
+        guideText.isEditable = false
+        guideText.string = guideEmpty
+        guideText.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
+        guideText.textColor = Studio.text
+        guideText.backgroundColor = Studio.background
+        guideText.insertionPointColor = Studio.copper
+        guideText.isVerticallyResizable = true
+        guideText.isHorizontallyResizable = false
+        guideText.textContainer?.widthTracksTextView = true
+        guideText.textContainer?.heightTracksTextView = false
+        guideText.textContainerInset = NSSize(width: 8, height: 9)
+        guideText.autoresizingMask = [.width]
+        guideText.setAccessibilityLabel("Guía de letra y acordes")
+        scroll.documentView = guideText
+        scroll.drawsBackground = true
+        scroll.backgroundColor = Studio.background
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 82).isActive = true
+        scroll.setContentHuggingPriority(.defaultLow, for: .vertical)
+        span(scroll, in: guide)
+        span(guide, in: root)
+
+        status.font = .systemFont(ofSize: 12)
+        status.textColor = Studio.secondary
+        status.maximumNumberOfLines = 3
+        status.lineBreakMode = .byTruncatingTail
+        status.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        status.setContentHuggingPriority(.required, for: .vertical)
+        status.toolTip = status.stringValue
+        span(status, in: root)
+        scroll.onManualScroll = { [weak self] in self?.follow = false }
+        Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in self?.refreshGuide() }
+        window.recalculateKeyViewLoop()
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
@@ -1001,15 +1187,21 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         let values = Array(sliders.prefix(4).map { Float($0.doubleValue) })
         engine.setGains(values)
         if sender.tag == 4 { engine.setBlend(Float(sender.doubleValue)) }
-        if let row = sender.superview as? NSStackView, let value = row.views.last as? NSTextField {
-            value.stringValue = "\(Int(sender.doubleValue * 100))%"
+        if gainReadouts.indices.contains(sender.tag) {
+            gainReadouts[sender.tag].stringValue = gainText(sender)
         }
+    }
+
+    private func gainText(_ sender: NSSlider) -> String {
+        "\(Int((sender.doubleValue * 100).rounded()))%"
     }
 
     @objc private func modeChanged() {
         let index = modePicker.indexOfSelectedItem
         if sliders.count > 4 {
-            sliders[4].isEnabled = separationModes.indices.contains(index) && separationModes[index].gap != nil
+            let hasBlend = separationModes.indices.contains(index) && separationModes[index].gap != nil
+            sliders[4].isEnabled = hasBlend
+            hybridRow?.isHidden = !hasBlend
         }
     }
 
