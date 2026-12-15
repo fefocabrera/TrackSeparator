@@ -8,7 +8,7 @@ RUNTIME="$ROOT/stemgenrt/.runtime"
 PACKAGES="$ROOT/stemgenrt/.venv-benchmark/lib/python3.12/site-packages"
 
 sh "$PROJECT/build-quality-beta.sh"
-VERSION=$(cat "$PROJECT/VERSION")
+VERSION=$(cat "$PROJECT/app-version.txt")
 SOURCE="$OUTPUT/Spotify Stem Filter $VERSION Beta.app"
 NAME=$(basename "$SOURCE" .app)
 STAGE=$(mktemp -d "${TMPDIR:-/tmp}/trackseparator-dmg.XXXXXXXX")

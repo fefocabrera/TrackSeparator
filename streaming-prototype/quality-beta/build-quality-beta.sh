@@ -4,7 +4,7 @@ set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 PROJECT="$ROOT/streaming-prototype/quality-beta"
 STEMS="$ROOT/streaming-prototype/vendor/stems.cpp"
-VERSION=$(cat "$PROJECT/VERSION")
+VERSION=$(cat "$PROJECT/app-version.txt")
 APP="$PROJECT/output/Spotify Stem Filter $VERSION Beta.app"
 CONTENTS="$APP/Contents"
 MACOS="$CONTENTS/MacOS"
