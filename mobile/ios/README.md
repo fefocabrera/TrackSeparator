@@ -21,3 +21,6 @@ La compilación de simulador comprueba el código, no la captura real. Para prob
 4. Detené desde la app o desde el indicador de captura de iOS. Comprobá que el medidor quede en cero.
 
 No es todavía el mezclador ni valida que iOS pueda reemplazar el audio original. Referencia: [Capturing screen content on iOS](https://developer.apple.com/documentation/screencapturekit/capturing-screen-content-on-ios).
+
+## Prueba personal sin Xcode local
+El workflow publica un artefacto de CI con la IPA sin firma. No se instala directamente. En un iPhone con iOS 27, se puede intentar firmarla e instalarla para desarrollo con [AltStore Classic desde una Mac](https://faq.altstore.io/altstore-classic/how-to-install-altstore-macos). El usuario debe iniciar sesión él mismo, habilitar Modo de desarrollador y elegir la IPA en Mis apps. No se debe compartir la contraseña ni el código de verificación. La compatibilidad con el dispositivo, la firma y la señal quedan por verificar.

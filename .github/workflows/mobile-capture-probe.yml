@@ -57,4 +57,23 @@ jobs:
           "$RUNNER_TEMP/xcodegen/bin/xcodegen" generate
           xcodebuild -project TrackSeparatorCaptureProbe.xcodeproj \
             -scheme TrackSeparatorCaptureProbe -configuration Debug -sdk iphoneos \
-            -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build
+            -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/ios-probe-build" \
+            CODE_SIGNING_ALLOWED=NO build
+          app="$RUNNER_TEMP/ios-probe-build/Build/Products/Debug-iphoneos/TrackSeparatorCaptureProbe.app"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :UIBackgroundModes:0' "$app/Info.plist")" = screen-capture
+          test "$(/usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$app/Info.plist")" = 27.0
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")" = com.trackseparator.captureprobe
+          test "$(lipo -archs "$app/TrackSeparatorCaptureProbe")" = arm64
+          mkdir -p "$RUNNER_TEMP/ios-probe-package/Payload"
+          ditto "$app" "$RUNNER_TEMP/ios-probe-package/Payload/TrackSeparatorCaptureProbe.app"
+          cd "$RUNNER_TEMP/ios-probe-package"
+          zip -qyr TrackSeparator-CaptureProbe-iOS27-unsigned.ipa Payload
+          unzip -tq TrackSeparator-CaptureProbe-iOS27-unsigned.ipa
+          shasum -a 256 TrackSeparator-CaptureProbe-iOS27-unsigned.ipa > SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ios-capture-probe-unsigned
+          path: |
+            ${{ runner.temp }}/ios-probe-package/TrackSeparator-CaptureProbe-iOS27-unsigned.ipa
+            ${{ runner.temp }}/ios-probe-package/SHA256SUMS.txt
+          if-no-files-found: error
