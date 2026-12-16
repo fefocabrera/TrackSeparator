@@ -2,6 +2,9 @@
 
 Prototipo para evaluar separación local y en vivo de stems en macOS, usando StemKit y StemgenRT como referencias. El alcance inicial aceptado es mezclar cuatro salidas con faders: voz, bajo, batería y `otros`; guitarra independiente queda para una iteración posterior.
 
+
+**Móvil:** [Pruebas de captura para iOS y Android](mobile/README.md), separadas de las apps de escritorio.
+
 ## Estado
 
 Prototipo de viabilidad. Se creó una primera app beta independiente en `streaming-prototype/macos-capture-probe/output/SpotifyStemFilter.app`, con faders de bajo, voz, otros y batería, selección de salida, captura por Core Audio Process Tap y worker xumx-SliCQ persistente. El bundle compila y su protocolo devolvió una ventana sintética completa y finita. Falta validar captura real con permiso de macOS, separación perceptual, salida continua y uso simultáneo con Ableton. La app trabaja fuera de Live; no cambia sus preferencias ni sus entradas. Ver la guía de uso en `streaming-prototype/macos-capture-probe/README.md`.

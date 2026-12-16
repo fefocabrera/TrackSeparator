@@ -1,0 +1,17 @@
+name: TrackSeparatorCaptureProbe
+options:
+  deploymentTarget:
+    iOS: "27.0"
+targets:
+  TrackSeparatorCaptureProbe:
+    type: application
+    platform: iOS
+    sources: [CaptureProbe.swift]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.trackseparator.captureprobe
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES

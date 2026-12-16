@@ -1,0 +1,23 @@
+# iOS · Diagnóstico de audio del dispositivo
+
+Prueba nativa de ScreenCaptureKit para **iOS 27 o posterior**. Indica si llegan muestras PCM audibles al iniciar una sesión de pantalla completa con el selector del sistema. No registra, exporta ni reproduce muestras, no captura desde el micrófono y descarta los cuadros de video. No altera la reproducción de otras apps. Algunas fuentes protegidas pueden entregar silencio o no estar disponibles.
+
+## Compilar e instalar
+
+Requiere Xcode 27 y XcodeGen 2.49.1. Desde este directorio:
+
+```sh
+xcodegen generate
+xcodebuild -project TrackSeparatorCaptureProbe.xcodeproj \
+  -scheme TrackSeparatorCaptureProbe -configuration Debug \
+  -sdk iphonesimulator CODE_SIGNING_ALLOWED=NO build
+```
+
+La compilación de simulador comprueba el código, no la captura real. Para probar, abrí el proyecto generado en Xcode, elegí tu equipo de firma y tu iPhone real con iOS 27, y ejecutá el target. Si el identificador de aplicación ya está en uso, elegí uno propio en la configuración local de firma.
+
+1. Tocá **Iniciar captura** y aceptá la sesión de pantalla completa.
+2. Probá primero audio no protegido y comprobá si indica **Audio detectado**. Un audio corto que siga sonando al volver a la app permite ver el indicador. El silencio puede significar que la fuente se pausó, quedó protegida o nunca se recibieron datos compatibles.
+3. Repetí con tus fuentes y anotá si el reproductor original sigue sonando, si el indicador responde y si la captura se mantiene al cambiar de app.
+4. Detené desde la app o desde el indicador de captura de iOS. Comprobá que el medidor quede en cero.
+
+No es todavía el mezclador ni valida que iOS pueda reemplazar el audio original. Referencia: [Capturing screen content on iOS](https://developer.apple.com/documentation/screencapturekit/capturing-screen-content-on-ios).

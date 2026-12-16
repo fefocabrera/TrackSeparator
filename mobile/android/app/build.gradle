@@ -1,0 +1,12 @@
+plugins { id 'com.android.application' }
+android {
+    namespace 'com.trackseparator.probe'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'com.trackseparator.probe'
+        minSdk 34
+        targetSdk 35
+        versionCode 1
+        versionName '0.1'
+    }
+}
