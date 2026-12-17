@@ -28,7 +28,7 @@ struct CaptureProbe: App {
                 if !probe.monitorStatus.isEmpty {
                     Text(probe.monitorStatus).font(.callout)
                 }
-                Text("La copia suena más bajo, en mono y con un retraso corto. Comparala con la fuente al encenderla y apagarla.")
+                Text("La copia repite el audio en mono, con pausas regulares y 0,7 s de retraso. Buscá esos pulsos al encenderla.")
                     .font(.footnote).foregroundStyle(.secondary)
                 Text("Se usa el selector de pantalla de iOS. No guardamos video ni audio, no usamos el micrófono y no modificamos el sonido original.")
                     .font(.footnote).foregroundStyle(.secondary)
@@ -225,6 +225,7 @@ private final class PlaybackMonitor {
     private let delay = AVAudioUnitDelay()
     private var sampleRate = 0.0
     private var queuedFrames = 0
+    private var testFrame = 0
     private var generation = 0
     private(set) var status = "Esperando audio para la copia…"
 
@@ -232,10 +233,10 @@ private final class PlaybackMonitor {
         self.queue = queue
         engine.attach(player)
         engine.attach(delay)
-        delay.delayTime = 0.4
+        delay.delayTime = 0.7
         delay.feedback = 0
         delay.wetDryMix = 100
-        player.volume = 0.2
+        player.volume = 0.65
     }
 
     func stop() {
@@ -244,6 +245,7 @@ private final class PlaybackMonitor {
         engine.stop()
         engine.reset()
         queuedFrames = 0
+        testFrame = 0
         sampleRate = 0
     }
 
@@ -279,21 +281,26 @@ private final class PlaybackMonitor {
         }
         guard queuedFrames + frames <= Int(rate / 2) else { return }
         buffer.frameLength = AVAudioFrameCount(frames)
-        output.initialize(repeating: 0, count: frames)
-        for entry in list {
-            let interleaved = Int(entry.mNumberChannels)
-            guard interleaved > 0, let bytes = entry.mData,
-                  Int(entry.mDataByteSize) >= frames * interleaved * Int(description.mBitsPerChannel / 8)
-            else { continue }
-            for frame in 0..<frames {
-                for channel in 0..<interleaved {
-                    let index = frame * interleaved + channel
-                    let value = float ? bytes.assumingMemoryBound(to: Float.self)[index] :
-                        Float(bytes.assumingMemoryBound(to: Int16.self)[index]) / 32768
-                    if value.isFinite { output[frame] += value / Float(channels) }
-                }
-            }
+        guard let entry = list.first, let bytes = entry.mData else { return }
+        let stride = Int(entry.mNumberChannels)
+        guard stride > 0,
+              Int(entry.mDataByteSize) >= frames * stride * Int(description.mBitsPerChannel / 8)
+        else { return }
+        let pulse = max(1, Int(rate * 0.6))
+        let fade = max(1, Int(rate * 0.02))
+        var peak: Float = 0
+        for frame in 0..<frames {
+            // Take the first channel so stereo phase cancellation cannot hide the test.
+            let index = frame * stride
+            let value = float ? bytes.assumingMemoryBound(to: Float.self)[index] :
+                Float(bytes.assumingMemoryBound(to: Int16.self)[index]) / 32768
+            let sample = value.isFinite ? value : 0
+            peak = max(peak, abs(sample))
+            let phase = (testFrame + frame) % (2 * pulse)
+            let gain = phase < pulse ? min(1, Float(min(phase, pulse - phase)) / Float(fade)) : 0
+            output[frame] = sample * gain
         }
+        testFrame = (testFrame + frames) % (2 * pulse)
         queuedFrames += frames
         let currentGeneration = generation
         player.scheduleBuffer(buffer, completionCallbackType: .dataConsumed) { [weak self] _ in
@@ -303,6 +310,6 @@ private final class PlaybackMonitor {
                 self.queuedFrames -= frames
             }
         }
-        status = "Copia activa · retraso de 0,4 s"
+        status = peak > 0.001 ? "Copia activa · pulsos de prueba" : "Copia activa · sin señal en el canal de prueba"
     }
 }
