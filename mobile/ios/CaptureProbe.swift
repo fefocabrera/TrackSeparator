@@ -2,6 +2,7 @@ import SwiftUI
 import ScreenCaptureKit
 import CoreMedia
 import AudioToolbox
+import AVFoundation
 
 @main
 struct CaptureProbe: App {
@@ -21,6 +22,14 @@ struct CaptureProbe: App {
                     probe.active ? probe.stop() : probe.start()
                 }.buttonStyle(.borderedProminent).tint(.orange)
                     .foregroundStyle(.black)
+                Button(probe.monitoring ? "Apagar copia de prueba" : "Escuchar copia de prueba") {
+                    probe.toggleMonitor()
+                }.buttonStyle(.bordered).disabled(!probe.captureReady)
+                if !probe.monitorStatus.isEmpty {
+                    Text(probe.monitorStatus).font(.callout)
+                }
+                Text("La copia suena más bajo, en mono y con un retraso corto. Comparala con la fuente al encenderla y apagarla.")
+                    .font(.footnote).foregroundStyle(.secondary)
                 Text("Se usa el selector de pantalla de iOS. No guardamos video ni audio, no usamos el micrófono y no modificamos el sonido original.")
                     .font(.footnote).foregroundStyle(.secondary)
             }.padding(24).frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -34,6 +43,9 @@ private final class Probe: NSObject, ObservableObject {
     @Published private(set) var active = false
     @Published private(set) var level = 0.0
     @Published private(set) var status = "Sin captura"
+    @Published private(set) var captureReady = false
+    @Published private(set) var monitoring = false
+    @Published private(set) var monitorStatus = ""
     private let picker = SCContentSharingPicker.shared
     private var stream: SCStream?
     private var meter: Meter?
@@ -53,7 +65,36 @@ private final class Probe: NSObject, ObservableObject {
         picker.present()
     }
 
+    func toggleMonitor() {
+        guard let meter, captureReady else { return }
+        if monitoring {
+            stopMonitor()
+            return
+        }
+        do {
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+            try session.setActive(true)
+            meter.queue.sync { meter.enableMonitor() }
+            monitoring = true
+            monitorStatus = "Preparando copia…"
+        } catch {
+            monitorStatus = "No se pudo activar la salida: " + error.localizedDescription
+        }
+    }
+
+    private func stopMonitor() {
+        if let meter { meter.queue.sync { meter.disableMonitor() } }
+        if monitoring {
+            try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
+        }
+        monitoring = false
+        monitorStatus = ""
+    }
+
     func stop(_ reason: String = "Captura detenida") {
+        stopMonitor()
+        captureReady = false
         active = false
         timer?.invalidate()
         timer = nil
@@ -96,6 +137,7 @@ private final class Probe: NSObject, ObservableObject {
                 try? await capture.stopCapture()
                 return
             }
+            captureReady = true
             status = "Esperando muestras de audio…"
             timer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
                 Task { @MainActor in self?.refresh() }
@@ -108,6 +150,7 @@ private final class Probe: NSObject, ObservableObject {
     private func refresh() {
         guard let meter else { return }
         let sample = meter.read()
+        if monitoring { monitorStatus = sample.2 }
         level = sample.0
         status = sample.1 ? "Audio detectado" : "Sin señal audible · verificá la fuente"
     }
@@ -132,10 +175,19 @@ private final class Meter: NSObject, SCStreamOutput {
     let queue = DispatchQueue(label: "trackseparator.capture.meter")
     private var peak = 0.0
 
-    func read() -> (Double, Bool) {
+    private var monitor: PlaybackMonitor?
+
+    func enableMonitor() { monitor = PlaybackMonitor(queue: queue) }
+
+    func disableMonitor() {
+        monitor?.stop()
+        monitor = nil
+    }
+
+    func read() -> (Double, Bool, String) {
         queue.sync {
             defer { peak = 0 }
-            return (min(1, 3 * peak), peak > 0.001)
+            return (min(1, 3 * peak), peak > 0.001, monitor?.status ?? "")
         }
     }
 
@@ -146,6 +198,7 @@ private final class Meter: NSObject, SCStreamOutput {
         let isFloat = description.mFormatFlags & kAudioFormatFlagIsFloat != 0
         let isSigned = description.mFormatFlags & kAudioFormatFlagIsSignedInteger != 0
         _ = try? buffer.withAudioBufferList { list, _ in
+            monitor?.submit(list, description: description, frames: buffer.numSamples)
             for entry in list {
                 guard let bytes = entry.mData else { continue }
                 let size = Int(entry.mDataByteSize)
@@ -160,5 +213,96 @@ private final class Meter: NSObject, SCStreamOutput {
                 }
             }
         }
+    }
+}
+
+
+// All playback state is owned by the sample-handler queue.
+private final class PlaybackMonitor {
+    private let queue: DispatchQueue
+    private let engine = AVAudioEngine()
+    private let player = AVAudioPlayerNode()
+    private let delay = AVAudioUnitDelay()
+    private var sampleRate = 0.0
+    private var queuedFrames = 0
+    private var generation = 0
+    private(set) var status = "Esperando audio para la copia…"
+
+    init(queue: DispatchQueue) {
+        self.queue = queue
+        engine.attach(player)
+        engine.attach(delay)
+        delay.delayTime = 0.4
+        delay.feedback = 0
+        delay.wetDryMix = 100
+        player.volume = 0.2
+    }
+
+    func stop() {
+        generation += 1
+        player.stop()
+        engine.stop()
+        engine.reset()
+        queuedFrames = 0
+        sampleRate = 0
+    }
+
+    func submit(_ list: UnsafeMutableAudioBufferListPointer,
+                description: AudioStreamBasicDescription, frames: Int) {
+        let rate = description.mSampleRate
+        let channels = Int(description.mChannelsPerFrame)
+        guard rate > 0, frames > 0, frames <= Int(rate / 2), channels > 0 else { return }
+        let float = description.mFormatFlags & kAudioFormatFlagIsFloat != 0
+        let signed = description.mFormatFlags & kAudioFormatFlagIsSignedInteger != 0
+        guard (float && description.mBitsPerChannel == 32) ||
+              (signed && description.mBitsPerChannel == 16) else {
+            status = "Formato de audio incompatible con la copia."
+            return
+        }
+        guard let format = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1),
+              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames)),
+              let output = buffer.floatChannelData?[0] else { return }
+        if sampleRate != rate || !engine.isRunning {
+            stop()
+            engine.disconnectNodeOutput(player)
+            engine.disconnectNodeOutput(delay)
+            engine.connect(player, to: delay, format: format)
+            engine.connect(delay, to: engine.mainMixerNode, format: format)
+            do {
+                try engine.start()
+                player.play()
+                sampleRate = rate
+            } catch {
+                status = "No se pudo reproducir la copia: " + error.localizedDescription
+                return
+            }
+        }
+        guard queuedFrames + frames <= Int(rate / 2) else { return }
+        buffer.frameLength = AVAudioFrameCount(frames)
+        output.initialize(repeating: 0, count: frames)
+        for entry in list {
+            let interleaved = Int(entry.mNumberChannels)
+            guard interleaved > 0, let bytes = entry.mData,
+                  Int(entry.mDataByteSize) >= frames * interleaved * Int(description.mBitsPerChannel / 8)
+            else { continue }
+            for frame in 0..<frames {
+                for channel in 0..<interleaved {
+                    let index = frame * interleaved + channel
+                    let value = float ? bytes.assumingMemoryBound(to: Float.self)[index] :
+                        Float(bytes.assumingMemoryBound(to: Int16.self)[index]) / 32768
+                    if value.isFinite { output[frame] += value / Float(channels) }
+                }
+            }
+        }
+        queuedFrames += frames
+        let currentGeneration = generation
+        player.scheduleBuffer(buffer, completionCallbackType: .dataConsumed) { [weak self] _ in
+            guard let self else { return }
+            self.queue.async { [weak self] in
+                guard let self, self.generation == currentGeneration else { return }
+                self.queuedFrames -= frames
+            }
+        }
+        status = "Copia activa · retraso de 0,4 s"
     }
 }
