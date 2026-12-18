@@ -17,7 +17,7 @@ struct CaptureProbe: App {
                 Text("TRACK SEPARATOR").font(.caption.monospaced().weight(.semibold))
                     .foregroundStyle(Color.orange)
                 Text("Audio del dispositivo").font(.largeTitle.bold())
-                Text("Prueba 0.4 · iOS 27").foregroundStyle(.secondary)
+                Text("Prueba 0.5 · iOS 27").foregroundStyle(.secondary)
                 ProgressView(value: probe.level).tint(.orange)
                     .accessibilityLabel("Nivel de audio recibido")
                 Text(probe.status).font(.callout)
@@ -30,6 +30,13 @@ struct CaptureProbe: App {
                     ForEach(Trial.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }.pickerStyle(.menu).disabled(probe.monitoring || probe.requesting)
                 Text(probe.mode.help).font(.footnote)
+                if probe.mode == .voice {
+                    Slider(value: $probe.copyVolume, in: 0...1) {
+                        Text("Volumen de la copia")
+                    }
+                    Text("Volumen de la copia · \(Int(probe.copyVolume * 100)) %")
+                        .font(.caption)
+                }
                 Text(probe.measurement).font(.caption.monospacedDigit())
                 Button(probe.monitoring ? "Apagar copia de prueba" : "Escuchar copia de prueba") {
                     probe.toggleMonitor()
@@ -37,9 +44,9 @@ struct CaptureProbe: App {
                 if !probe.monitorStatus.isEmpty {
                     Text(probe.monitorStatus).font(.callout)
                 }
-                Text("La copia repite el audio en mono, con pausas regulares y 0,7 s de retraso. Buscá esos pulsos al encenderla.")
+                Text("La copia tiene 0,7 s de retraso. En modo máximo suena de forma continua. Bajá su volumen a cero durante la prueba para escuchar cuánto queda del original.")
                     .font(.footnote).foregroundStyle(.secondary)
-                Text("Cada prueba dura 8 s. Escuchá si el original sigue en los huecos. El medidor indica la captura, no el volumen del parlante. No se guarda audio ni video.")
+                Text("Cada prueba dura 8 s. El medidor indica la captura, no el volumen del parlante. No se guarda audio ni video.")
                     .font(.footnote).foregroundStyle(.secondary)
             }.padding(24)
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -72,6 +79,13 @@ private final class Probe: NSObject, ObservableObject {
     @Published private(set) var captureReady = false
     @Published private(set) var monitoring = false
     @Published private(set) var monitorStatus = ""
+    @Published var copyVolume = 0.65 {
+        didSet {
+            guard monitoring, mode == .voice, let meter else { return }
+            let volume = Float(copyVolume)
+            meter.queue.async { meter.setVolume(volume) }
+        }
+    }
     @Published var mode = Trial.normal
     @Published var requesting = false
     @Published var measurement = ""
@@ -138,7 +152,8 @@ private final class Probe: NSObject, ObservableObject {
             let route = session.currentRoute.outputs.map { $0.portType.rawValue }.joined(separator: ",")
             trialLog.notice("Session active route=\(route, privacy: .public) rate=\(session.sampleRate)")
             let voice = mode == .voice
-            try meter.queue.sync { try meter.enableMonitor(voice: voice) }
+            let volume = voice ? Float(copyVolume) : 0.65
+            try meter.queue.sync { try meter.enableMonitor(voice: voice, volume: volume) }
             let id = trialID
             timeout = Timer.scheduledTimer(withTimeInterval: 8, repeats: false) { [weak self] _ in
                 Task { @MainActor in
@@ -259,8 +274,12 @@ private final class Meter: NSObject, SCStreamOutput {
     private var monitor: PlaybackMonitor?
 
     private var blocks = 0
-    func enableMonitor(voice: Bool) throws {
-        let output = PlaybackMonitor(queue: queue)
+    func setVolume(_ volume: Float) {
+        monitor?.setVolume(volume)
+    }
+
+    func enableMonitor(voice: Bool, volume: Float) throws {
+        let output = PlaybackMonitor(queue: queue, continuous: voice, volume: volume)
         if voice { try output.configureVoice() }
         monitor = output
     }
@@ -316,14 +335,21 @@ private final class PlaybackMonitor {
     private var generation = 0
     private(set) var status = "Esperando audio para la copia…"
 
-    init(queue: DispatchQueue) {
+    private let continuous: Bool
+
+    init(queue: DispatchQueue, continuous: Bool, volume: Float) {
         self.queue = queue
+        self.continuous = continuous
         engine.attach(player)
         engine.attach(delay)
         delay.delayTime = 0.7
         delay.feedback = 0
         delay.wetDryMix = 100
-        player.volume = 0.65
+        setVolume(volume)
+    }
+
+    func setVolume(_ volume: Float) {
+        player.volume = volume
     }
 
     func configureVoice() throws {
@@ -394,7 +420,7 @@ private final class PlaybackMonitor {
             peak = max(peak, abs(sample))
             let phase = (testFrame + frame) % (2 * pulse)
             let gain = phase < pulse ? min(1, Float(min(phase, pulse - phase)) / Float(fade)) : 0
-            output[frame] = sample * gain
+            output[frame] = continuous ? sample : sample * gain
         }
         testFrame = (testFrame + frames) % (2 * pulse)
         queuedFrames += frames
@@ -406,6 +432,6 @@ private final class PlaybackMonitor {
                 self.queuedFrames -= frames
             }
         }
-        status = peak > 0.001 ? "Copia activa · pulsos de prueba" : "Copia activa · sin señal en el canal de prueba"
+        status = peak > 0.001 ? (continuous ? "Copia continua activa" : "Copia activa · pulsos de prueba") : "Copia activa · sin señal en el canal de prueba"
     }
 }
