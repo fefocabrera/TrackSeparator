@@ -9,11 +9,12 @@ struct CaptureProbe: App {
     @StateObject private var probe = Probe()
     var body: some Scene {
         WindowGroup {
+            ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 Text("TRACK SEPARATOR").font(.caption.monospaced().weight(.semibold))
                     .foregroundStyle(Color.orange)
                 Text("Audio del dispositivo").font(.largeTitle.bold())
-                Text("Prueba de captura · iOS 27").foregroundStyle(.secondary)
+                Text("Prueba 0.4 · iOS 27").foregroundStyle(.secondary)
                 ProgressView(value: probe.level).tint(.orange)
                     .accessibilityLabel("Nivel de audio recibido")
                 Text(probe.status).font(.callout)
@@ -22,18 +23,40 @@ struct CaptureProbe: App {
                     probe.active ? probe.stop() : probe.start()
                 }.buttonStyle(.borderedProminent).tint(.orange)
                     .foregroundStyle(.black)
+                Picker("Modo", selection: $probe.mode) {
+                    ForEach(Trial.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }.pickerStyle(.menu).disabled(probe.monitoring || probe.requesting)
+                Text(probe.mode.help).font(.footnote)
+                Text(probe.measurement).font(.caption.monospacedDigit())
                 Button(probe.monitoring ? "Apagar copia de prueba" : "Escuchar copia de prueba") {
                     probe.toggleMonitor()
-                }.buttonStyle(.bordered).disabled(!probe.captureReady)
+                }.buttonStyle(.bordered).disabled(!probe.captureReady || probe.requesting)
                 if !probe.monitorStatus.isEmpty {
                     Text(probe.monitorStatus).font(.callout)
                 }
                 Text("La copia repite el audio en mono, con pausas regulares y 0,7 s de retraso. Buscá esos pulsos al encenderla.")
                     .font(.footnote).foregroundStyle(.secondary)
-                Text("Se usa el selector de pantalla de iOS. No guardamos video ni audio, no usamos el micrófono y no modificamos el sonido original.")
+                Text("Cada prueba dura 8 s. Escuchá si el original sigue en los huecos. El medidor indica la captura, no el volumen del parlante. No se guarda audio ni video.")
                     .font(.footnote).foregroundStyle(.secondary)
-            }.padding(24).frame(maxWidth: .infinity, maxHeight: .infinity)
+            }.padding(24)
+            }.frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Color(white: 0.07)).preferredColorScheme(.dark)
+        }
+    }
+}
+
+private enum Trial: String, CaseIterable {
+    case normal = "Normal"
+    case duck = "Atenuación estándar"
+    case voice = "Atenuación máxima"
+    case exclusive = "Exclusiva"
+
+    var help: String {
+        switch self {
+        case .normal: return "Referencia con la música original y la copia."
+        case .duck: return "iOS baja las otras apps temporalmente."
+        case .voice: return "Requiere permiso de micrófono para el modo de voz. La entrada se silencia y no se mezcla. Puede cambiar la salida de audio."
+        case .exclusive: return "Puede pausar Spotify o YouTube. Si pasa, reanudá la música al terminar."
         }
     }
 }
@@ -46,6 +69,13 @@ private final class Probe: NSObject, ObservableObject {
     @Published private(set) var captureReady = false
     @Published private(set) var monitoring = false
     @Published private(set) var monitorStatus = ""
+    @Published var mode = Trial.normal
+    @Published var requesting = false
+    @Published var measurement = ""
+    private var timeout: Timer?
+    private var trialID = UUID()
+    private var lastPeak = "—"
+    private var baseline = "—"
     private let picker = SCContentSharingPicker.shared
     private var stream: SCStream?
     private var meter: Meter?
@@ -66,24 +96,62 @@ private final class Probe: NSObject, ObservableObject {
     }
 
     func toggleMonitor() {
-        guard let meter, captureReady else { return }
+        guard meter != nil, captureReady else { return }
         if monitoring {
             stopMonitor()
             return
         }
+        if mode == .voice {
+            requesting = true
+            let id = trialID
+            AVAudioApplication.requestRecordPermission { [weak self] granted in
+                Task { @MainActor in
+                    guard let self, self.trialID == id else { return }
+                    self.requesting = false
+                    guard granted else {
+                        self.monitorStatus = "Sin permiso de micrófono. Podés probar los otros modos."
+                        return
+                    }
+                    self.beginTrial()
+                }
+            }
+        } else { beginTrial() }
+    }
+
+    private func beginTrial() {
+        guard let meter, captureReady, !monitoring else { return }
+        baseline = lastPeak
         do {
             let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+            switch mode {
+            case .normal: try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+            case .duck: try session.setCategory(.playback, mode: .default, options: [.duckOthers])
+            case .voice: try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.mixWithOthers, .defaultToSpeaker])
+            case .exclusive: try session.setCategory(.playback, mode: .default, options: [])
+            }
             try session.setActive(true)
-            meter.queue.sync { meter.enableMonitor() }
             monitoring = true
+            let voice = mode == .voice
+            try meter.queue.sync { try meter.enableMonitor(voice: voice) }
+            let id = trialID
+            timeout = Timer.scheduledTimer(withTimeInterval: 8, repeats: false) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self, self.trialID == id else { return }
+                    self.stopMonitor()
+                }
+            }
             monitorStatus = "Preparando copia…"
         } catch {
+            stopMonitor()
             monitorStatus = "No se pudo activar la salida: " + error.localizedDescription
         }
     }
 
     private func stopMonitor() {
+        timeout?.invalidate()
+        timeout = nil
+        requesting = false
+        trialID = UUID()
         if let meter { meter.queue.sync { meter.disableMonitor() } }
         if monitoring {
             try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
@@ -151,8 +219,12 @@ private final class Probe: NSObject, ObservableObject {
         guard let meter else { return }
         let sample = meter.read()
         if monitoring { monitorStatus = sample.2 }
-        level = sample.0
-        status = sample.1 ? "Audio detectado" : "Sin señal audible · verificá la fuente"
+        lastPeak = sample.3 == 0 ? "sin bloques" : String(format: "%.1f dBFS", 20 * log10(max(0.000001, sample.0)))
+        if monitoring {
+            measurement = "\(mode.rawValue) · Pico previo \(baseline) · Ahora \(lastPeak)"
+        }
+        level = min(1, 3 * sample.0)
+        status = sample.3 == 0 ? "Sin bloques de audio" : sample.1 ? "Audio detectado · " + lastPeak : "Sin señal audible · verificá la fuente"
     }
 }
 
@@ -177,17 +249,22 @@ private final class Meter: NSObject, SCStreamOutput {
 
     private var monitor: PlaybackMonitor?
 
-    func enableMonitor() { monitor = PlaybackMonitor(queue: queue) }
+    private var blocks = 0
+    func enableMonitor(voice: Bool) throws {
+        let output = PlaybackMonitor(queue: queue)
+        if voice { try output.configureVoice() }
+        monitor = output
+    }
 
     func disableMonitor() {
         monitor?.stop()
         monitor = nil
     }
 
-    func read() -> (Double, Bool, String) {
+    func read() -> (Double, Bool, String, Int) {
         queue.sync {
-            defer { peak = 0 }
-            return (min(1, 3 * peak), peak > 0.001, monitor?.status ?? "")
+            defer { peak = 0; blocks = 0 }
+            return (peak, peak > 0.001, monitor?.status ?? "", blocks)
         }
     }
 
@@ -198,6 +275,7 @@ private final class Meter: NSObject, SCStreamOutput {
         let isFloat = description.mFormatFlags & kAudioFormatFlagIsFloat != 0
         let isSigned = description.mFormatFlags & kAudioFormatFlagIsSignedInteger != 0
         _ = try? buffer.withAudioBufferList { list, _ in
+            blocks += 1
             monitor?.submit(list, description: description, frames: buffer.numSamples)
             for entry in list {
                 guard let bytes = entry.mData else { continue }
@@ -237,6 +315,13 @@ private final class PlaybackMonitor {
         delay.feedback = 0
         delay.wetDryMix = 100
         player.volume = 0.65
+    }
+
+    func configureVoice() throws {
+        let input = engine.inputNode
+        try input.setVoiceProcessingEnabled(true)
+        input.isVoiceProcessingInputMuted = true
+        input.voiceProcessingOtherAudioDuckingConfiguration = .init(enableAdvancedDucking: false, duckingLevel: .max)
     }
 
     func stop() {

@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>La prueba de atenuación máxima activa el modo de voz de iOS. La entrada se silencia y no se guarda.</string>
     <key>CFBundleDisplayName</key>
     <string>Track Separator Probe</string>
     <key>UIBackgroundModes</key>
