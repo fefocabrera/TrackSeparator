@@ -17,7 +17,7 @@ struct CaptureProbe: App {
                 Text("TRACK SEPARATOR").font(.caption.monospaced().weight(.semibold))
                     .foregroundStyle(Color.orange)
                 Text("Audio del dispositivo").font(.largeTitle.bold())
-                Text("Prueba 0.6 · iOS 27").foregroundStyle(.secondary)
+                Text("Prueba 0.7 · iOS 27").foregroundStyle(.secondary)
                 ProgressView(value: probe.level).tint(.orange)
                     .accessibilityLabel("Nivel de audio recibido")
                 Text(probe.status).font(.callout)
@@ -30,7 +30,7 @@ struct CaptureProbe: App {
                     ForEach(Trial.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }.pickerStyle(.menu).disabled(probe.monitoring || probe.requesting)
                 Text(probe.mode.help).font(.footnote)
-                if probe.mode == .voice {
+                if probe.mode.usesVoice {
                     Slider(value: $probe.copyVolume, in: 0...1) {
                         Text("Volumen de la copia")
                     }
@@ -44,7 +44,7 @@ struct CaptureProbe: App {
                 if !probe.monitorStatus.isEmpty {
                     Text(probe.monitorStatus).font(.callout)
                 }
-                Text("La copia tiene 0,7 s de retraso. En modo máximo suena de forma continua. Bajá su volumen a cero durante la prueba para escuchar cuánto queda del original.")
+                Text("La copia tiene 0,7 s de retraso, o 1,2 s en dos motores. En modo máximo suena de forma continua. Bajá su volumen a cero durante la prueba para escuchar cuánto queda del original.")
                     .font(.footnote).foregroundStyle(.secondary)
                 Text("Cada prueba dura 8 s. El medidor indica la captura, no el volumen del parlante. No se guarda audio ni video.")
                     .font(.footnote).foregroundStyle(.secondary)
@@ -59,13 +59,17 @@ private enum Trial: String, CaseIterable {
     case normal = "Normal"
     case duck = "Atenuación estándar"
     case voice = "Atenuación máxima"
+    case split = "Máxima · dos motores"
     case exclusive = "Exclusiva"
+
+    var usesVoice: Bool { self == .voice || self == .split }
 
     var help: String {
         switch self {
         case .normal: return "Referencia con la música original y la copia."
         case .duck: return "iOS baja las otras apps temporalmente."
         case .voice: return "Requiere permiso de micrófono para el modo de voz. La entrada se silencia y no se mezcla. Puede cambiar la salida de audio."
+        case .split: return "Usa un motor para atenuar el original y otro para reproducir la copia. Requiere permiso de micrófono."
         case .exclusive: return "Puede pausar Spotify o YouTube. Si pasa, reanudá la música al terminar."
         }
     }
@@ -81,7 +85,7 @@ private final class Probe: NSObject, ObservableObject {
     @Published private(set) var monitorStatus = ""
     @Published var copyVolume = 0.5 {
         didSet {
-            guard monitoring, mode == .voice, let meter else { return }
+            guard monitoring, mode.usesVoice, let meter else { return }
             let volume = 0.35 * Float(copyVolume)
             meter.queue.async { meter.setVolume(volume) }
         }
@@ -118,7 +122,7 @@ private final class Probe: NSObject, ObservableObject {
             stopMonitor()
             return
         }
-        if mode == .voice {
+        if mode.usesVoice {
             requesting = true
             let id = trialID
             AVAudioApplication.requestRecordPermission { [weak self] granted in
@@ -144,16 +148,17 @@ private final class Probe: NSObject, ObservableObject {
             switch mode {
             case .normal: try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
             case .duck: try session.setCategory(.playback, mode: .default, options: [.duckOthers])
-            case .voice: try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.mixWithOthers, .defaultToSpeaker])
+            case .voice, .split: try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.mixWithOthers, .defaultToSpeaker])
             case .exclusive: try session.setCategory(.playback, mode: .default, options: [])
             }
             try session.setActive(true)
             monitoring = true
             let route = session.currentRoute.outputs.map { $0.portType.rawValue }.joined(separator: ",")
             trialLog.notice("Session active route=\(route, privacy: .public) rate=\(session.sampleRate)")
-            let voice = mode == .voice
+            let voice = mode.usesVoice
             let volume = voice ? 0.35 * Float(copyVolume) : 0.65
-            try meter.queue.sync { try meter.enableMonitor(voice: voice, volume: volume) }
+            let split = mode == .split
+            try meter.queue.sync { try meter.enableMonitor(voice: voice, split: split, volume: volume) }
             let id = trialID
             timeout = Timer.scheduledTimer(withTimeInterval: 8, repeats: false) { [weak self] _ in
                 Task { @MainActor in
@@ -278,14 +283,14 @@ private final class Meter: NSObject, SCStreamOutput {
         monitor?.setVolume(volume)
     }
 
-    func enableMonitor(voice: Bool, volume: Float) throws {
-        let output = PlaybackMonitor(queue: queue, continuous: voice, volume: volume)
-        if voice { try output.configureVoice() }
+    func enableMonitor(voice: Bool, split: Bool, volume: Float) throws {
+        let output = PlaybackMonitor(queue: queue, continuous: voice, split: split, volume: volume)
+        if voice { try output.configureVoice(split: split) }
         monitor = output
     }
 
     func disableMonitor() {
-        monitor?.stop()
+        monitor?.shutdown()
         monitor = nil
     }
 
@@ -337,13 +342,14 @@ private final class PlaybackMonitor {
     private(set) var status = "Esperando audio para la copia…"
 
     private let continuous: Bool
+    private var attenuationEngine: AVAudioEngine?
 
-    init(queue: DispatchQueue, continuous: Bool, volume: Float) {
+    init(queue: DispatchQueue, continuous: Bool, split: Bool, volume: Float) {
         self.queue = queue
         self.continuous = continuous
         engine.attach(player)
         engine.attach(delay)
-        delay.delayTime = 0.7
+        delay.delayTime = split ? 1.2 : 0.7
         delay.feedback = 0
         delay.wetDryMix = 100
         setVolume(volume)
@@ -353,11 +359,32 @@ private final class PlaybackMonitor {
         player.volume = volume
     }
 
-    func configureVoice() throws {
-        let input = engine.inputNode
+    func configureVoice(split: Bool) throws {
+        let voiceEngine = split ? AVAudioEngine() : engine
+        let input = voiceEngine.inputNode
         try input.setVoiceProcessingEnabled(true)
         input.isVoiceProcessingInputMuted = true
         input.voiceProcessingOtherAudioDuckingConfiguration = .init(enableAdvancedDucking: false, duckingLevel: .max)
+        if split {
+            let silence = AVAudioSourceNode { isSilence, _, _, buffers in
+                isSilence.pointee = true
+                for buffer in UnsafeMutableAudioBufferListPointer(buffers) {
+                    if let data = buffer.mData { memset(data, 0, Int(buffer.mDataByteSize)) }
+                }
+                return noErr
+            }
+            voiceEngine.attach(silence)
+            voiceEngine.connect(silence, to: voiceEngine.mainMixerNode, format: nil)
+            try voiceEngine.start()
+            attenuationEngine = voiceEngine
+            trialLog.notice("Separate attenuation engine started")
+        }
+    }
+
+    func shutdown() {
+        stop()
+        attenuationEngine?.stop()
+        attenuationEngine = nil
     }
 
     func stop() {
