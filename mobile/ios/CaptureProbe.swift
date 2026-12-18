@@ -3,6 +3,9 @@ import ScreenCaptureKit
 import CoreMedia
 import AudioToolbox
 import AVFoundation
+import OSLog
+
+private let trialLog = Logger(subsystem: "com.trackseparator.captureprobe", category: "AudioTrial")
 
 @main
 struct CaptureProbe: App {
@@ -121,6 +124,7 @@ private final class Probe: NSObject, ObservableObject {
     private func beginTrial() {
         guard let meter, captureReady, !monitoring else { return }
         baseline = lastPeak
+        trialLog.notice("Start mode=\(self.mode.rawValue, privacy: .public) baseline=\(self.baseline, privacy: .public)")
         do {
             let session = AVAudioSession.sharedInstance()
             switch mode {
@@ -131,6 +135,8 @@ private final class Probe: NSObject, ObservableObject {
             }
             try session.setActive(true)
             monitoring = true
+            let route = session.currentRoute.outputs.map { $0.portType.rawValue }.joined(separator: ",")
+            trialLog.notice("Session active route=\(route, privacy: .public) rate=\(session.sampleRate)")
             let voice = mode == .voice
             try meter.queue.sync { try meter.enableMonitor(voice: voice) }
             let id = trialID
@@ -142,6 +148,7 @@ private final class Probe: NSObject, ObservableObject {
             }
             monitorStatus = "Preparando copia…"
         } catch {
+            trialLog.error("Setup failed code=\((error as NSError).code) domain=\((error as NSError).domain, privacy: .public)")
             stopMonitor()
             monitorStatus = "No se pudo activar la salida: " + error.localizedDescription
         }
@@ -154,6 +161,7 @@ private final class Probe: NSObject, ObservableObject {
         trialID = UUID()
         if let meter { meter.queue.sync { meter.disableMonitor() } }
         if monitoring {
+            trialLog.notice("Stop mode=\(self.mode.rawValue, privacy: .public)")
             try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
         }
         monitoring = false
@@ -221,6 +229,7 @@ private final class Probe: NSObject, ObservableObject {
         if monitoring { monitorStatus = sample.2 }
         lastPeak = sample.3 == 0 ? "sin bloques" : String(format: "%.1f dBFS", 20 * log10(max(0.000001, sample.0)))
         if monitoring {
+            trialLog.notice("Capture blocks=\(sample.3) peak=\(self.lastPeak, privacy: .public) playback=\(sample.2, privacy: .public)")
             measurement = "\(mode.rawValue) · Pico previo \(baseline) · Ahora \(lastPeak)"
         }
         level = min(1, 3 * sample.0)
@@ -357,9 +366,11 @@ private final class PlaybackMonitor {
             engine.connect(delay, to: engine.mainMixerNode, format: format)
             do {
                 try engine.start()
+                trialLog.notice("Playback engine started inputRate=\(rate)")
                 player.play()
                 sampleRate = rate
             } catch {
+                trialLog.error("Playback engine failed code=\((error as NSError).code) domain=\((error as NSError).domain, privacy: .public)")
                 status = "No se pudo reproducir la copia: " + error.localizedDescription
                 return
             }
