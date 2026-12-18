@@ -17,7 +17,7 @@ struct CaptureProbe: App {
                 Text("TRACK SEPARATOR").font(.caption.monospaced().weight(.semibold))
                     .foregroundStyle(Color.orange)
                 Text("Audio del dispositivo").font(.largeTitle.bold())
-                Text("Prueba 0.7 · iOS 27").foregroundStyle(.secondary)
+                Text("Prueba 0.8 · iOS 27").foregroundStyle(.secondary)
                 ProgressView(value: probe.level).tint(.orange)
                     .accessibilityLabel("Nivel de audio recibido")
                 Text(probe.status).font(.callout)
@@ -38,7 +38,7 @@ struct CaptureProbe: App {
                         .font(.caption)
                 }
                 Text(probe.measurement).font(.caption.monospacedDigit())
-                Button(probe.monitoring ? "Apagar copia de prueba" : "Escuchar copia de prueba") {
+                Button(probe.monitoring ? "Apagar copia de prueba" : (probe.mode == .bluetooth ? "Probar tono Bluetooth" : "Escuchar copia de prueba")) {
                     probe.toggleMonitor()
                 }.buttonStyle(.bordered).disabled(!probe.captureReady || probe.requesting)
                 if !probe.monitorStatus.isEmpty {
@@ -60,6 +60,7 @@ private enum Trial: String, CaseIterable {
     case duck = "Atenuación estándar"
     case voice = "Atenuación máxima"
     case split = "Máxima · dos motores"
+    case bluetooth = "Bluetooth · dos rutas"
     case exclusive = "Exclusiva"
 
     var usesVoice: Bool { self == .voice || self == .split }
@@ -70,6 +71,7 @@ private enum Trial: String, CaseIterable {
         case .duck: return "iOS baja las otras apps temporalmente."
         case .voice: return "Requiere permiso de micrófono para el modo de voz. La entrada se silencia y no se mezcla. Puede cambiar la salida de audio."
         case .split: return "Usa un motor para atenuar el original y otro para reproducir la copia. Requiere permiso de micrófono."
+        case .bluetooth: return "Conectá auriculares Bluetooth con micrófono. Escuchá dónde suenan el tono y la canción."
         case .exclusive: return "Puede pausar Spotify o YouTube. Si pasa, reanudá la música al terminar."
         }
     }
@@ -93,6 +95,7 @@ private final class Probe: NSObject, ObservableObject {
     @Published var mode = Trial.normal
     @Published var requesting = false
     @Published var measurement = ""
+    private var bluetoothPlayer: AVAudioPlayer?
     private var timeout: Timer?
     private var trialID = UUID()
     private var lastPeak = "—"
@@ -145,20 +148,36 @@ private final class Probe: NSObject, ObservableObject {
         trialLog.notice("Start mode=\(self.mode.rawValue, privacy: .public) baseline=\(self.baseline, privacy: .public)")
         do {
             let session = AVAudioSession.sharedInstance()
+            var requestedDucking = false
             switch mode {
             case .normal: try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
             case .duck: try session.setCategory(.playback, mode: .default, options: [.duckOthers])
             case .voice, .split: try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.mixWithOthers, .defaultToSpeaker])
+            case .bluetooth:
+                let options: AVAudioSession.CategoryOptions = [.allowBluetoothHFP, .mixWithOthers]
+                do {
+                    try session.setCategory(.multiRoute, mode: .dualRoute, options: options.union(.duckOthers))
+                    try session.setActive(true)
+                    requestedDucking = true
+                } catch {
+                    trialLog.notice("Bluetooth dual route ducking rejected code=\((error as NSError).code)")
+                    try session.setCategory(.multiRoute, mode: .dualRoute, options: options)
+                }
             case .exclusive: try session.setCategory(.playback, mode: .default, options: [])
             }
-            try session.setActive(true)
+            if !requestedDucking { try session.setActive(true) }
             monitoring = true
             let route = session.currentRoute.outputs.map { $0.portType.rawValue }.joined(separator: ",")
             trialLog.notice("Session active route=\(route, privacy: .public) rate=\(session.sampleRate)")
             let voice = mode.usesVoice
             let volume = voice ? 0.35 * Float(copyVolume) : 0.65
             let split = mode == .split
-            try meter.queue.sync { try meter.enableMonitor(voice: voice, split: split, volume: volume) }
+            if mode == .bluetooth {
+                try startBluetoothTone(session, requestedDucking: requestedDucking)
+            } else {
+                try meter.queue.sync { try meter.enableMonitor(voice: voice, split: split, volume: volume) }
+                monitorStatus = "Preparando copia…"
+            }
             let id = trialID
             timeout = Timer.scheduledTimer(withTimeInterval: 8, repeats: false) { [weak self] _ in
                 Task { @MainActor in
@@ -166,7 +185,6 @@ private final class Probe: NSObject, ObservableObject {
                     self.stopMonitor()
                 }
             }
-            monitorStatus = "Preparando copia…"
         } catch {
             trialLog.error("Setup failed code=\((error as NSError).code) domain=\((error as NSError).domain, privacy: .public)")
             stopMonitor()
@@ -174,7 +192,56 @@ private final class Probe: NSObject, ObservableObject {
         }
     }
 
+    private func startBluetoothTone(_ session: AVAudioSession, requestedDucking: Bool) throws {
+        let outputs = session.currentRoute.outputs
+        guard let port = outputs.first(where: { [.bluetoothLE, .bluetoothHFP].contains($0.portType) }),
+              let channel = port.channels?.first else {
+            throw NSError(domain: "AudioTrial", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: "iOS no expuso un canal Bluetooth compatible. Ruta: " +
+                    outputs.map { $0.portType.rawValue }.joined(separator: ", ")
+            ])
+        }
+        let rate = 24000
+        var wav = Data()
+        func append<T: FixedWidthInteger>(_ value: T) {
+            var littleEndian = value.littleEndian
+            withUnsafeBytes(of: &littleEndian) { wav.append(contentsOf: $0) }
+        }
+        let frames = rate
+        wav.append(contentsOf: "RIFF".utf8)
+        append(UInt32(36 + frames * 2))
+        wav.append(contentsOf: "WAVEfmt ".utf8)
+        append(UInt32(16))
+        append(UInt16(1))
+        append(UInt16(1))
+        append(UInt32(rate))
+        append(UInt32(rate * 2))
+        append(UInt16(2))
+        append(UInt16(16))
+        wav.append(contentsOf: "data".utf8)
+        append(UInt32(frames * 2))
+        for frame in 0..<frames {
+            let envelope = max(0, min(1, Double(min(frame, rate / 4 - frame)) / 240))
+            let sample = sin(2 * Double.pi * 660 * Double(frame) / Double(rate))
+            append(Int16(3276 * envelope * sample))
+        }
+        let player = try AVAudioPlayer(data: wav)
+        player.channelAssignments = [channel]
+        player.numberOfLoops = -1
+        guard player.play() else {
+            throw NSError(domain: "AudioTrial", code: 2, userInfo: [
+                NSLocalizedDescriptionKey: "El reproductor del tono Bluetooth no arrancó."
+            ])
+        }
+        bluetoothPlayer = player
+        monitorStatus = requestedDucking ? "Tono Bluetooth · atenuación solicitada" :
+            "Tono Bluetooth · iOS rechazó la atenuación en esta ruta"
+        trialLog.notice("Bluetooth tone port=\(port.portType.rawValue, privacy: .public) channel=\(channel.channelNumber) duckRequested=\(requestedDucking)")
+    }
+
     private func stopMonitor() {
+        bluetoothPlayer?.stop()
+        bluetoothPlayer = nil
         timeout?.invalidate()
         timeout = nil
         requesting = false
@@ -246,7 +313,7 @@ private final class Probe: NSObject, ObservableObject {
     private func refresh() {
         guard let meter else { return }
         let sample = meter.read()
-        if monitoring { monitorStatus = sample.2 }
+        if monitoring && mode != .bluetooth { monitorStatus = sample.2 }
         lastPeak = sample.3 == 0 ? "sin bloques" : String(format: "%.1f dBFS", 20 * log10(max(0.000001, sample.0)))
         if monitoring {
             trialLog.notice("Capture blocks=\(sample.3) peak=\(self.lastPeak, privacy: .public) playback=\(sample.2, privacy: .public)")
