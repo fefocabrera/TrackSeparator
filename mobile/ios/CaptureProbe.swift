@@ -17,7 +17,7 @@ struct CaptureProbe: App {
                 Text("TRACK SEPARATOR").font(.caption.monospaced().weight(.semibold))
                     .foregroundStyle(Color.orange)
                 Text("Audio del dispositivo").font(.largeTitle.bold())
-                Text("Prueba 0.9 · iOS 27").foregroundStyle(.secondary)
+                Text("Prueba 0.10 · iOS 27").foregroundStyle(.secondary)
                 ProgressView(value: probe.level).tint(.orange)
                     .accessibilityLabel("Nivel de audio recibido")
                 Text(probe.status).font(.callout)
@@ -28,7 +28,7 @@ struct CaptureProbe: App {
                     .foregroundStyle(.black)
                 Picker("Modo", selection: $probe.mode) {
                     ForEach(Trial.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                }.pickerStyle(.menu).disabled(probe.monitoring || probe.requesting)
+                }.pickerStyle(.menu).disabled(probe.monitoring || probe.requesting || probe.active && probe.mode == .bluetoothFirst)
                 Text(probe.mode.help).font(.footnote)
                 if probe.mode.usesVoice {
                     Slider(value: $probe.copyVolume, in: 0...1) {
@@ -38,15 +38,17 @@ struct CaptureProbe: App {
                         .font(.caption)
                 }
                 Text(probe.measurement).font(.caption.monospacedDigit())
+                if probe.mode != .bluetoothFirst {
                 Button(probe.monitoring ? "Apagar copia de prueba" : (probe.mode.usesBluetooth ? "Probar tono Bluetooth" : "Escuchar copia de prueba")) {
                     probe.toggleMonitor()
                 }.buttonStyle(.bordered).disabled(!probe.captureReady || probe.requesting)
+                }
                 if !probe.monitorStatus.isEmpty {
                     Text(probe.monitorStatus).font(.callout)
                 }
                 Text("La copia tiene 0,7 s de retraso, o 1,2 s en dos motores. En modo máximo suena de forma continua. Bajá su volumen a cero durante la prueba para escuchar cuánto queda del original.")
                     .font(.footnote).foregroundStyle(.secondary)
-                Text("Cada prueba dura 8 s. El medidor indica la captura, no el volumen del parlante. No se guarda audio ni video.")
+                Text("Las pruebas duran 8 s, o 45 s si Bluetooth se activa antes de la captura. El medidor indica la captura, no el volumen del parlante. No se guarda audio ni video.")
                     .font(.footnote).foregroundStyle(.secondary)
             }.padding(24)
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -61,10 +63,11 @@ private enum Trial: String, CaseIterable {
     case voice = "Atenuación máxima"
     case split = "Máxima · dos motores"
     case bluetooth = "Bluetooth · sin atenuación"
+    case bluetoothFirst = "Bluetooth · ruta antes de captura"
     case bluetoothDuck = "Bluetooth · con atenuación"
     case exclusive = "Exclusiva"
 
-    var usesBluetooth: Bool { self == .bluetooth || self == .bluetoothDuck }
+    var usesBluetooth: Bool { self == .bluetooth || self == .bluetoothDuck || self == .bluetoothFirst }
     var usesVoice: Bool { self == .voice || self == .split }
 
     var help: String {
@@ -73,6 +76,7 @@ private enum Trial: String, CaseIterable {
         case .duck: return "iOS baja las otras apps temporalmente."
         case .voice: return "Requiere permiso de micrófono para el modo de voz. La entrada se silencia y no se mezcla. Puede cambiar la salida de audio."
         case .split: return "Usa un motor para atenuar el original y otro para reproducir la copia. Requiere permiso de micrófono."
+        case .bluetoothFirst: return "Elegí este modo antes de iniciar captura. El tono debe empezar antes de elegir qué compartir."
         case .bluetooth, .bluetoothDuck: return "Conectá auriculares Bluetooth con micrófono. Escuchá dónde suenan el tono y la canción."
         case .exclusive: return "Puede pausar Spotify o YouTube. Si pasa, reanudá la música al terminar."
         }
@@ -110,6 +114,10 @@ private final class Probe: NSObject, ObservableObject {
 
     func start() {
         guard !active else { return }
+        if mode == .bluetoothFirst {
+            beginTrial()
+            guard monitoring else { return }
+        }
         active = true
         status = "Esperando autorización de iOS…"
         var configuration = SCContentSharingPickerConfiguration()
@@ -145,7 +153,7 @@ private final class Probe: NSObject, ObservableObject {
     }
 
     private func beginTrial() {
-        guard let meter, captureReady, !monitoring else { return }
+        guard !monitoring, mode == .bluetoothFirst || captureReady else { return }
         baseline = lastPeak
         trialLog.notice("Start mode=\(self.mode.rawValue, privacy: .public) baseline=\(self.baseline, privacy: .public)")
         do {
@@ -155,7 +163,7 @@ private final class Probe: NSObject, ObservableObject {
             case .normal: try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
             case .duck: try session.setCategory(.playback, mode: .default, options: [.duckOthers])
             case .voice, .split: try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.mixWithOthers, .defaultToSpeaker])
-            case .bluetooth:
+            case .bluetooth, .bluetoothFirst:
                 try session.setCategory(.multiRoute, mode: .dualRoute, options: [.allowBluetoothHFP, .mixWithOthers])
             case .bluetoothDuck:
                 let options: AVAudioSession.CategoryOptions = [.allowBluetoothHFP, .mixWithOthers]
@@ -178,15 +186,16 @@ private final class Probe: NSObject, ObservableObject {
             let split = mode == .split
             if mode.usesBluetooth {
                 try startBluetoothTone(session, requestedDucking: requestedDucking)
-            } else {
+            } else if let meter {
                 try meter.queue.sync { try meter.enableMonitor(voice: voice, split: split, volume: volume) }
                 monitorStatus = "Preparando copia…"
             }
             let id = trialID
-            timeout = Timer.scheduledTimer(withTimeInterval: 8, repeats: false) { [weak self] _ in
+            timeout = Timer.scheduledTimer(withTimeInterval: mode == .bluetoothFirst ? 45 : 8, repeats: false) { [weak self] _ in
                 Task { @MainActor in
                     guard let self, self.trialID == id else { return }
-                    self.stopMonitor()
+                    if self.mode == .bluetoothFirst { self.stop("Prueba Bluetooth terminada") }
+                    else { self.stopMonitor() }
                 }
             }
         } catch {
@@ -238,7 +247,7 @@ private final class Probe: NSObject, ObservableObject {
             ])
         }
         bluetoothPlayer = player
-        if mode == .bluetooth {
+        if mode == .bluetooth || mode == .bluetoothFirst {
             monitorStatus = "Tono Bluetooth · mezcla sin atenuación"
         } else {
             monitorStatus = requestedDucking ? "Tono Bluetooth · atenuación solicitada" :
