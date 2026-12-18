@@ -17,7 +17,7 @@ struct CaptureProbe: App {
                 Text("TRACK SEPARATOR").font(.caption.monospaced().weight(.semibold))
                     .foregroundStyle(Color.orange)
                 Text("Audio del dispositivo").font(.largeTitle.bold())
-                Text("Prueba 0.5 · iOS 27").foregroundStyle(.secondary)
+                Text("Prueba 0.6 · iOS 27").foregroundStyle(.secondary)
                 ProgressView(value: probe.level).tint(.orange)
                     .accessibilityLabel("Nivel de audio recibido")
                 Text(probe.status).font(.callout)
@@ -79,10 +79,10 @@ private final class Probe: NSObject, ObservableObject {
     @Published private(set) var captureReady = false
     @Published private(set) var monitoring = false
     @Published private(set) var monitorStatus = ""
-    @Published var copyVolume = 0.65 {
+    @Published var copyVolume = 0.5 {
         didSet {
             guard monitoring, mode == .voice, let meter else { return }
-            let volume = Float(copyVolume)
+            let volume = 0.35 * Float(copyVolume)
             meter.queue.async { meter.setVolume(volume) }
         }
     }
@@ -152,7 +152,7 @@ private final class Probe: NSObject, ObservableObject {
             let route = session.currentRoute.outputs.map { $0.portType.rawValue }.joined(separator: ",")
             trialLog.notice("Session active route=\(route, privacy: .public) rate=\(session.sampleRate)")
             let voice = mode == .voice
-            let volume = voice ? Float(copyVolume) : 0.65
+            let volume = voice ? 0.35 * Float(copyVolume) : 0.65
             try meter.queue.sync { try meter.enableMonitor(voice: voice, volume: volume) }
             let id = trialID
             timeout = Timer.scheduledTimer(withTimeInterval: 8, repeats: false) { [weak self] _ in
@@ -330,6 +330,7 @@ private final class PlaybackMonitor {
     private let player = AVAudioPlayerNode()
     private let delay = AVAudioUnitDelay()
     private var sampleRate = 0.0
+    private var channelCount = 0
     private var queuedFrames = 0
     private var testFrame = 0
     private var generation = 0
@@ -381,10 +382,23 @@ private final class PlaybackMonitor {
             status = "Formato de audio incompatible con la copia."
             return
         }
-        guard let format = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1),
+        let outputChannels = continuous ? min(2, channels) : 1
+        let bytesPerSample = Int(description.mBitsPerChannel / 8)
+        var sources: [(bytes: UnsafeMutableRawPointer, stride: Int, channel: Int)] = []
+        for entry in list {
+            let stride = Int(entry.mNumberChannels)
+            guard let bytes = entry.mData, stride > 0,
+                  Int(entry.mDataByteSize) >= frames * stride * bytesPerSample else { return }
+            for channel in 0..<min(stride, outputChannels - sources.count) {
+                sources.append((bytes, stride, channel))
+            }
+            if sources.count == outputChannels { break }
+        }
+        guard sources.count == outputChannels,
+              let format = AVAudioFormat(standardFormatWithSampleRate: rate, channels: AVAudioChannelCount(outputChannels)),
               let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames)),
-              let output = buffer.floatChannelData?[0] else { return }
-        if sampleRate != rate || !engine.isRunning {
+              let output = buffer.floatChannelData else { return }
+        if sampleRate != rate || channelCount != outputChannels || !engine.isRunning {
             stop()
             engine.disconnectNodeOutput(player)
             engine.disconnectNodeOutput(delay)
@@ -392,9 +406,10 @@ private final class PlaybackMonitor {
             engine.connect(delay, to: engine.mainMixerNode, format: format)
             do {
                 try engine.start()
-                trialLog.notice("Playback engine started inputRate=\(rate)")
+                trialLog.notice("Playback engine started inputRate=\(rate) channels=\(outputChannels) routeRate=\(self.engine.outputNode.outputFormat(forBus: 0).sampleRate)")
                 player.play()
                 sampleRate = rate
+                channelCount = outputChannels
             } catch {
                 trialLog.error("Playback engine failed code=\((error as NSError).code) domain=\((error as NSError).domain, privacy: .public)")
                 status = "No se pudo reproducir la copia: " + error.localizedDescription
@@ -403,24 +418,20 @@ private final class PlaybackMonitor {
         }
         guard queuedFrames + frames <= Int(rate / 2) else { return }
         buffer.frameLength = AVAudioFrameCount(frames)
-        guard let entry = list.first, let bytes = entry.mData else { return }
-        let stride = Int(entry.mNumberChannels)
-        guard stride > 0,
-              Int(entry.mDataByteSize) >= frames * stride * Int(description.mBitsPerChannel / 8)
-        else { return }
         let pulse = max(1, Int(rate * 0.6))
         let fade = max(1, Int(rate * 0.02))
         var peak: Float = 0
         for frame in 0..<frames {
-            // Take the first channel so stereo phase cancellation cannot hide the test.
-            let index = frame * stride
-            let value = float ? bytes.assumingMemoryBound(to: Float.self)[index] :
-                Float(bytes.assumingMemoryBound(to: Int16.self)[index]) / 32768
-            let sample = value.isFinite ? value : 0
-            peak = max(peak, abs(sample))
             let phase = (testFrame + frame) % (2 * pulse)
-            let gain = phase < pulse ? min(1, Float(min(phase, pulse - phase)) / Float(fade)) : 0
-            output[frame] = continuous ? sample : sample * gain
+            let gain: Float = continuous ? 1 : phase < pulse ? min(1, Float(min(phase, pulse - phase)) / Float(fade)) : 0
+            for (channel, source) in sources.enumerated() {
+                let index = frame * source.stride + source.channel
+                let value = float ? source.bytes.assumingMemoryBound(to: Float.self)[index] :
+                    Float(source.bytes.assumingMemoryBound(to: Int16.self)[index]) / 32768
+                let sample = value.isFinite ? value : 0
+                peak = max(peak, abs(sample))
+                output[channel][frame] = sample * gain
+            }
         }
         testFrame = (testFrame + frames) % (2 * pulse)
         queuedFrames += frames
