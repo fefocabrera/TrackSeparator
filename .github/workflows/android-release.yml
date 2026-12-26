@@ -1,0 +1,132 @@
+name: Build Android APK preview
+
+on:
+  push:
+    tags:
+      - 'android-v0.5.0-beta'
+
+permissions:
+  contents: read
+
+jobs:
+  apk:
+    runs-on: windows-2025
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Install pinned Android packages
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $sdk = $env:ANDROID_HOME
+          if (!$sdk) { throw 'Android SDK not configured' }
+          $sdkManager = Join-Path $sdk 'cmdline-tools/latest/bin/sdkmanager.bat'
+          if (!(Test-Path -LiteralPath $sdkManager)) { throw 'SDK manager not found' }
+          & $sdkManager "--sdk_root=$sdk" 'platforms;android-35' 'build-tools;35.0.0' 'cmake;3.22.1' 'ndk;27.2.12479018'
+          if ($LASTEXITCODE -ne 0) { throw 'Android SDK installation failed' }
+      - name: Build pinned HTDemucs JNI
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $toolchain = Join-Path $env:RUNNER_TEMP 'track-android'
+          New-Item -ItemType Directory -Path $toolchain -Force | Out-Null
+          ./mobile/android/build-neural.ps1 -Toolchain $toolchain -SdkRoot $env:ANDROID_HOME
+          if ($LASTEXITCODE -ne 0) { throw 'JNI build failed' }
+      - name: Test PCM and capture queue
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $source = 'mobile/android/app/src/main/java/com/trackseparator/probe'
+          $testClasses = Join-Path $env:RUNNER_TEMP 'neural-tests'
+          New-Item -ItemType Directory -Path $testClasses -Force | Out-Null
+          javac -encoding UTF-8 -cp "$env:ANDROID_HOME/platforms/android-35/android.jar" -d "$testClasses" "$source/NeuralEngine.java" "$source/NeuralWindows.java" mobile/android/neural/tests/NeuralWavCheck.java mobile/android/neural/tests/NeuralWindowsCheck.java
+          if ($LASTEXITCODE -ne 0) { throw 'Test compilation failed' }
+          java -cp "$testClasses" com.trackseparator.probe.NeuralWavCheck
+          if ($LASTEXITCODE -ne 0) { throw 'PCM test failed' }
+          java -cp "$testClasses" com.trackseparator.probe.NeuralWindowsCheck
+          if ($LASTEXITCODE -ne 0) { throw 'Queue test failed' }
+      - name: Build APK and verify assets, signature and alignment
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $sdk = $env:ANDROID_HOME
+          $toolchain = Join-Path $env:RUNNER_TEMP 'track-android'
+          gradle -p mobile/android "-PneuralLibs=$toolchain/neural-libs" :app:assembleDebug
+          if ($LASTEXITCODE -ne 0) { throw 'APK compilation failed' }
+          $release = Join-Path $env:RUNNER_TEMP 'android-release'
+          New-Item -ItemType Directory -Path $release -Force | Out-Null
+          $apk = Join-Path $release 'TrackSeparator-Android-0.5.0-neural-live.apk'
+          Copy-Item -LiteralPath 'mobile/android/app/build/outputs/apk/debug/app-debug.apk' -Destination $apk
+          & "$sdk/build-tools/35.0.0/apksigner.bat" verify --print-certs $apk
+          if ($LASTEXITCODE -ne 0) { throw 'Signature verification failed' }
+          & "$sdk/build-tools/35.0.0/zipalign.exe" -c -P 16 4 $apk
+          if ($LASTEXITCODE -ne 0) { throw 'APK alignment failed' }
+          $badging = & "$sdk/build-tools/35.0.0/aapt2.exe" dump badging $apk
+          if ($LASTEXITCODE -ne 0 -or ($badging -join [char]10) -notmatch "versionCode='5'" -or ($badging -join [char]10) -notmatch "versionName='0.5-neural-live'") { throw 'Wrong Android version' }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $archive = [IO.Compression.ZipFile]::OpenRead($apk)
+          try {
+            $native = @($archive.Entries | Where-Object { $_.FullName -match '^lib/.+/lib(live_track_guide|track_stem_probe)\.so$' })
+            if ($native.Count -ne 4) { throw 'Missing libraries' }
+            $readelf = "$sdk/ndk/27.2.12479018/toolchains/llvm/prebuilt/windows-x86_64/bin/llvm-readelf.exe"
+            foreach ($entry in $native) {
+              $copy = Join-Path $toolchain ($entry.FullName.Replace('/','-'))
+              [IO.Compression.ZipFileExtensions]::ExtractToFile($entry,$copy,$true)
+              $segments = @((& $readelf -l $copy) | Where-Object { $_ -match '^\s+LOAD' })
+              if ($LASTEXITCODE -ne 0 -or $segments.Count -eq 0 -or @($segments | Where-Object {$_ -notmatch '0x4000\s*$'}).Count) { throw "Bad ELF alignment: $($entry.FullName)" }
+            }
+            foreach ($asset in @(
+              @{ Name='assets/htdemucs-42M-v1.0-F16.gguf'; SHA='0531C009533F69D292F71263815D447CE23224062FBF6335DB19D3577EFB87C7' },
+              @{ Name='assets/ggml-base-q5_1.bin'; SHA='422F1AE452ADE6F30A004D7E5C6A43195E4433BC370BF23FAC9CC591F01A8898' }
+            )) {
+              $entry = $archive.GetEntry($asset.Name)
+              if (!$entry) { throw "Missing $($asset.Name)" }
+              $stream = $entry.Open()
+              try { $digest = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($stream)) }
+              finally { $stream.Dispose() }
+              if ($digest -ne $asset.SHA) { throw "Wrong model digest $($asset.Name)" }
+            }
+            foreach ($name in 'HTDemucs-LICENSE.txt','HTDemucs-NOTICE.txt','stems.cpp-MIT.txt','stems-ggml-MIT.txt') {
+              if (!$archive.GetEntry("assets/licenses/$name")) { throw "Missing $name" }
+            }
+          } finally { $archive.Dispose() }
+          "$((Get-FileHash -Algorithm SHA256 $apk).Hash.ToLowerInvariant())  $(Split-Path -Leaf $apk)" | Set-Content -Encoding ascii "$release/SHA256SUMS.txt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trackseparator-android
+          path: ${{ runner.temp }}/android-release/
+          if-no-files-found: error
+          retention-days: 7
+  publish:
+    needs: apk
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: trackseparator-android
+          path: dist
+      - name: Verify artifact and publish Android prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum -c SHA256SUMS.txt
+          gh release create "$TAG" --verify-tag --prerelease --latest=false \
+            --title "Track Separator Android 0.5.0 Beta" \
+            --notes "Android 14+. Incluye Whisper y HTDemucs, prueba sintética y separación por ventanas experimental. Compilación CI firmada con certificado debug diferente del APK privado: no puede actualizar esa instalación sin desinstalarla primero. No se ha validado captura/inferencia en un Android físico; la reproducción original puede seguir sonando." \
+            TrackSeparator-Android-0.5.0-neural-live.apk SHA256SUMS.txt

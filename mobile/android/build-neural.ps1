@@ -1,5 +1,6 @@
 param(
-    [Parameter(Mandatory)] [string] $Toolchain
+    [Parameter(Mandatory)] [string] $Toolchain,
+    [string] $SdkRoot
 )
 $ErrorActionPreference = 'Stop'
 $Toolchain = (Resolve-Path -LiteralPath $Toolchain).Path
@@ -12,7 +13,7 @@ if (!(Test-Path -LiteralPath $source)) {
 }
 if ((git -C $source rev-parse HEAD) -ne $revision -or
     (git -C "$source/ggml" rev-parse HEAD) -ne $ggmlRevision) { throw 'Revisiones inesperadas para stems.cpp/ggml' }
-$sdk = Join-Path $Toolchain 'sdk'
+$sdk = if ($SdkRoot) { (Resolve-Path -LiteralPath $SdkRoot).Path } else { Join-Path $Toolchain 'sdk' }
 $cmakeBin = Join-Path $sdk 'cmake/3.22.1/bin'
 $androidToolchain = Join-Path $sdk 'ndk/27.2.12479018/build/cmake/android.toolchain.cmake'
 foreach ($abi in 'arm64-v8a','x86_64') {
