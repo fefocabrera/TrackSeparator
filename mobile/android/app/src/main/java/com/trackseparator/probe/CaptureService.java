@@ -11,6 +11,7 @@ public final class CaptureService extends Service {
     static volatile String status = "Captura detenida";
     static volatile boolean running;
     static volatile boolean monitor;
+    static volatile String route = "Sin salida activa";
     static volatile String chord = "—";
     static volatile String lyrics = "";
     static volatile TimedLyrics localLyrics;
@@ -122,6 +123,10 @@ public final class CaptureService extends Service {
                     mix.process(samples, count, mode, levels.first(), levels.second(), levels.third());
                     int written = output.write(samples, 0, count, AudioTrack.WRITE_BLOCKING);
                     if (written < 0) throw new IllegalStateException("Salida de audio no disponible");
+                    AudioDeviceInfo device = output.getRoutedDevice();
+                    route = device == null ? "Android aún no informa la salida" : "Escucha: " + device.getProductName();
+                } else {
+                    route = "Sin salida activa";
                 }
             }
         } catch (RuntimeException error) {
@@ -132,6 +137,7 @@ public final class CaptureService extends Service {
         } finally {
             if (transcription != null) transcription.close();
             if (output != null) output.release();
+            route = "Sin salida activa";
         }
     }
 

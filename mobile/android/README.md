@@ -24,3 +24,14 @@ El APK de desarrollo queda en `app/build/outputs/apk/debug/app-debug.apk`.
 En **Catálogo autorizado**, podés habilitar LRCLIB o una URL HTTPS compatible y dar acceso a las sesiones multimedia. Solo se consultan título y artista cuando hay una única sesión reproduciendo, y se usa la posición publicada por el reproductor para mostrar la letra. Un proveedor compatible devuelve JSON con `title`, `artist` y `lrc`. Usá el catálogo con letras que puedas mostrar.
 
 Para usar una letra autorizada sin Internet, tocá **Elegir letra LRC**. Usá **Marcar inicio de la canción** y los botones de un segundo para ajustarla al audio en vivo. La búsqueda por huella de ShazamKit en Android requiere el SDK y credenciales de Apple. Esta beta aún no incluye esa integración.
+
+## 0.4 · HTDemucs local (experimental)
+
+- **En vivo:** se mantienen los filtros DSP de 0.3. Son filtros, no separación neuronal. La pantalla indica a qué dispositivo Android rutea su mezcla. Android sigue controlando la ruta y no silenciamos, pausamos ni redirigimos el audio de otra app.
+- **Prueba neuronal:** detené la captura. Elegí **Importar pesos HTDemucs** y seleccioná el mismo archivo `htdemucs-42M-v1.0-F16.gguf` que usa el escritorio, en su carpeta `models`. No vienen en el APK; podés copiar ese archivo desde tu PC o conseguir la misma variante en [thepatch/htdemucs-GGUF](https://huggingface.co/thepatch/htdemucs-GGUF). La app valida el tamaño y SHA-256 `0531c009533f69d292f71263815d447ce23224062fbf6335db19d3577efb87c7` y lo conserva localmente.
+- Elegí **Separar WAV local** y abrí un WAV PCM estéreo, 16 bits, 48 kHz, de tu propiedad o autorizado. Procesa hasta los primeros siete segundos, mide el tiempo y permite elegir Bajo, Voz, Otros y Batería para escuchar. El WAV no se sube ni se guarda en la app. La reproducción neuronal es local, no un reemplazo de la captura de otra app.
+- **RTF** es tiempo de cómputo dividido por duración del audio; menor a 1 es condición necesaria pero no suficiente para sostener el procesamiento en vivo. La medida incluye carga de modelo y primera inferencia. No se verificó aún rendimiento ni calidad en un celular.
+
+### Compilar el APK experimental en Windows
+
+`build-neural.ps1 -Toolchain <ruta>` espera en esa carpeta un `sdk` con CMake 3.22.1 y NDK 27.2.12479018. Compila ambos ABI contra stems.cpp v0.1.10 y su GGML publicado y verificado por commit, aparte del motor de transcripción. Al ejecutar Gradle, pasá `-PneuralLibs=<ruta>/neural-libs` para empaquetar el JNI. Sin ese parámetro se compila la variante de captura DSP, sin modo neuronal.

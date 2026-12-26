@@ -23,6 +23,8 @@ import android.widget.TextView;
 public final class ProbeActivity extends Activity {
     private final android.os.Handler handler = new android.os.Handler(android.os.Looper.getMainLooper());
     private TextView status;
+    private TextView route;
+    private NeuralPreview neural;
     private TextView chord;
     private TextView lyrics;
     private Button start;
@@ -30,9 +32,10 @@ public final class ProbeActivity extends Activity {
     private final Runnable refresh = new Runnable() {
         @Override public void run() {
             status.setText(CaptureService.status);
+            route.setText(CaptureService.route);
             chord.setText("Acorde estimado  " + CaptureService.chord);
             lyrics.setText(CaptureService.lyrics);
-            start.setEnabled(!CaptureService.running);
+            start.setEnabled(!CaptureService.running && !neural.busy());
             handler.postDelayed(this, 250);
         }
     };
@@ -66,8 +69,10 @@ public final class ProbeActivity extends Activity {
         monitor.setChecked(CaptureService.monitor);
         monitor.setOnCheckedChangeListener((view, enabled) -> CaptureService.monitor = enabled);
         layout.addView(monitor);
+        route = label(layout, CaptureService.route, 14, 0xffd6cbc6);
         addMixControls(layout);
         addLyricControls(layout);
+        neural = new NeuralPreview(this, layout);
         start = new Button(this);
         start.setText("Iniciar captura");
         start.setOnClickListener(v -> {
@@ -148,7 +153,7 @@ public final class ProbeActivity extends Activity {
     private void addMixControls(LinearLayout layout) {
         Spinner selector = new Spinner(this);
         selector.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item,
-                new String[]{"Audio directo", "Centro y laterales", "Graves, medios y agudos"}));
+                new String[]{"Audio directo", "DSP: centro y laterales", "DSP: graves, medios y agudos"}));
         layout.addView(selector);
         TextView[] labels = new TextView[3];
         SeekBar[] controls = new SeekBar[3];
@@ -223,6 +228,7 @@ public final class ProbeActivity extends Activity {
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (neural.onResult(request, result, data)) return;
         if (request == OPEN_LRC) {
             if (result == RESULT_OK && data != null && data.getData() != null) {
                 try (var input = getContentResolver().openInputStream(data.getData())) {
@@ -247,6 +253,7 @@ public final class ProbeActivity extends Activity {
         startForegroundService(service);
     }
 
+    @Override protected void onDestroy() { neural.close(); super.onDestroy(); }
     @Override protected void onStart() { super.onStart(); handler.post(refresh); }
     @Override protected void onStop() { handler.removeCallbacks(refresh); super.onStop(); }
 }
