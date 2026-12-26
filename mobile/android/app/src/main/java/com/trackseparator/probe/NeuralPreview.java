@@ -26,18 +26,32 @@ final class NeuralPreview implements AutoCloseable {
         model = new File(activity.getFilesDir(), "htdemucs-42M-v1.0-F16.gguf");
         status = new TextView(activity);
         status.setTextColor(0xffe3a171);
-        status.setText(NeuralEngine.AVAILABLE ? "HTDemucs · prueba local, no en vivo" : "HTDemucs no incluido en este APK");
+        status.setText(NeuralEngine.AVAILABLE ? "HTDemucs · pesos incluidos, prueba local" : "HTDemucs no incluido en este APK");
         layout.addView(status);
         if (NeuralEngine.AVAILABLE) {
-            button(layout, "Importar pesos HTDemucs (.gguf)", () -> pick(MODEL, "*/*"));
+            button(layout, "Probar HTDemucs con señal sintética", this::synthetic);
             button(layout, "Separar WAV local (primeros 7 s)", () -> {
-                if (!model.isFile()) status.setText("Importá primero los pesos compatibles");
-                else pick(WAV, "*/*");
+                pick(WAV, "*/*");
             });
         }
     }
 
     boolean busy() { return busy; }
+    private void synthetic() {
+        if (busy || CaptureService.running) { status.setText("Detené captura antes de probar"); return; }
+        submit("Probando modelo incluido con tono sintético…", () -> {
+            short[] signal = new short[96000];
+            for (int i = 0; i < signal.length; i += 2) {
+                double time = i / 96000.0;
+                signal[i] = (short)(4000 * Math.sin(2 * Math.PI * 220 * time));
+                signal[i+1] = (short)(4000 * Math.sin(2 * Math.PI * 330 * time));
+            }
+            long start = android.os.SystemClock.elapsedRealtime();
+            float[] separated = NeuralEngine.separate(BundledModel.prepare(activity), signal);
+            long elapsed = android.os.SystemClock.elapsedRealtime() - start;
+            done("Prueba sintética OK: " + elapsed + " ms para 1 s; incluye carga", () -> chooseMix(separated));
+        });
+    }
     private void button(LinearLayout layout, String title, Runnable action) {
         Button button = new Button(activity);
         button.setText(title);
@@ -61,7 +75,7 @@ final class NeuralPreview implements AutoCloseable {
         else submit("Separando localmente…", () -> {
             short[] pcm = NeuralEngine.readWav(activity.getContentResolver().openInputStream(uri));
             long start = android.os.SystemClock.elapsedRealtime();
-            float[] separated = NeuralEngine.separate(model.getAbsolutePath(), pcm);
+            float[] separated = NeuralEngine.separate(BundledModel.prepare(activity), pcm);
             long elapsed = android.os.SystemClock.elapsedRealtime() - start;
             double seconds = pcm.length / 96000.0;
             double rtf = elapsed / (1000.0 * seconds);

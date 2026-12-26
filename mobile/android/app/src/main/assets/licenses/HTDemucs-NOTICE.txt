@@ -1,0 +1,3 @@
+HTDemucs (Hybrid Transformer Demucs) by Meta Platforms, Inc. and affiliates, from https://github.com/facebookresearch/demucs (demucs 4.0.1), released under the MIT License included as LICENSE. Checkpoints: htdemucs 955717e8-8726e21a.th; htdemucs_6s 5c90dfd2-34c22ccb.th; htdemucs_ft f7e0c4bc-ba3fe64a.th, d12395a8-e57c48e6.th, 92cfc3b6-ef3bcb9c.th, 04573f0d-f3cf25b2.th.
+
+These files are a re-encoding of the upstream weights as GGUF for stems.cpp: tensors are renamed, some are reshaped or split (e.g. packed attention projections into q/k/v), constants are folded into metadata, and any F16 files store matmul weights in half precision. The model architecture and its training are unchanged.

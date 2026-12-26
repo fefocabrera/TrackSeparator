@@ -24,6 +24,8 @@ public final class ProbeActivity extends Activity {
     private final android.os.Handler handler = new android.os.Handler(android.os.Looper.getMainLooper());
     private TextView status;
     private TextView route;
+    private TextView neuralInfo;
+    private Switch useNeural;
     private NeuralPreview neural;
     private TextView chord;
     private TextView lyrics;
@@ -33,6 +35,8 @@ public final class ProbeActivity extends Activity {
         @Override public void run() {
             status.setText(CaptureService.status);
             route.setText(CaptureService.route);
+            neuralInfo.setText(CaptureService.neuralStatus + "\n" + CaptureService.neuralDelay);
+            if (useNeural.isChecked() != CaptureService.neuralEnabled) useNeural.setChecked(CaptureService.neuralEnabled);
             chord.setText("Acorde estimado  " + CaptureService.chord);
             lyrics.setText(CaptureService.lyrics);
             start.setEnabled(!CaptureService.running && !neural.busy());
@@ -70,6 +74,37 @@ public final class ProbeActivity extends Activity {
         monitor.setOnCheckedChangeListener((view, enabled) -> CaptureService.monitor = enabled);
         layout.addView(monitor);
         route = label(layout, CaptureService.route, 14, 0xffd6cbc6);
+        neuralInfo = label(layout, CaptureService.neuralStatus, 14, 0xffe3a171);
+        useNeural = new Switch(this);
+        useNeural.setText("HTDemucs en vivo (experimental; puede haber cortes)");
+        useNeural.setEnabled(NeuralEngine.AVAILABLE);
+        useNeural.setChecked(CaptureService.neuralEnabled);
+        useNeural.setOnCheckedChangeListener((v, checked) -> CaptureService.neuralEnabled = checked);
+        layout.addView(useNeural);
+        Spinner windows = new Spinner(this);
+        windows.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, new String[]{"Ventana 2 s", "Ventana 4 s", "Ventana 6 s"}));
+        windows.setSelection((CaptureService.neuralSeconds - 2) / 2);
+        windows.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            public void onNothingSelected(AdapterView<?> parent) {}
+            public void onItemSelected(AdapterView<?> parent, android.view.View view, int position, long id) {
+                CaptureService.neuralSeconds = 2 + position * 2;
+            }
+        });
+        layout.addView(windows);
+        label(layout, "Ventana se aplica al iniciar modo neuronal. No elimina audio original.", 14, 0xffd6cbc6);
+        String[] names = {"Bajo", "Voz", "Otros", "Batería"};
+        for (int i = 0; i < 4; i++) {
+            int index = i;
+            android.widget.CheckBox check = new android.widget.CheckBox(this);
+            check.setText(names[i]);
+            check.setChecked(CaptureService.stems[i]);
+            check.setOnCheckedChangeListener((view, checked) -> {
+                boolean[] next = CaptureService.stems.clone();
+                next[index] = checked;
+                CaptureService.stems = next;
+            });
+            layout.addView(check);
+        }
         addMixControls(layout);
         addLyricControls(layout);
         neural = new NeuralPreview(this, layout);

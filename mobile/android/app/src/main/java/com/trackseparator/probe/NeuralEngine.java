@@ -11,7 +11,16 @@ final class NeuralEngine {
         catch (UnsatisfiedLinkError ignored) { loaded = false; }
         AVAILABLE = loaded;
     }
-    static native float[] separate(String model, short[] pcm);
+    static native long open(String model);
+    static native float[] run(long handle, short[] pcm);
+    static native void close(long handle);
+    static final java.util.concurrent.locks.ReentrantLock MODEL_LOCK = new java.util.concurrent.locks.ReentrantLock();
+    static float[] separate(String model, short[] pcm) throws InterruptedException {
+        MODEL_LOCK.lockInterruptibly();
+        long handle = 0;
+        try { handle = open(model); return run(handle, pcm); }
+        finally { if (handle != 0) close(handle); MODEL_LOCK.unlock(); }
+    }
     private static final int LIMIT = 7 * 48000 * 2;
 
     // Accept a deliberately narrow format, import at most seven seconds, and never decode off-device.

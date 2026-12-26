@@ -12,21 +12,16 @@ void fail(JNIEnv* jni, const char* message) {
 }
 }
 
-extern "C" JNIEXPORT jfloatArray JNICALL
-Java_com_trackseparator_probe_NeuralEngine_separate(JNIEnv* jni, jclass, jstring path, jshortArray pcm) {
-    const auto length = jni->GetArrayLength(pcm);
-    if (length < 2 || length > 48000 * 2 * 7 || length % 2) {
-        fail(jni, "PCM estéreo inválido");
-        return nullptr;
-    }
+extern "C" JNIEXPORT jlong JNICALL
+Java_com_trackseparator_probe_NeuralEngine_open(JNIEnv* jni, jclass, jstring path) {
     const auto* api = stems_get_api(STEMS_ABI_VERSION_1);
-    if (!api) { fail(jni, "ABI libstems no disponible"); return nullptr; }
+    if (!api) { fail(jni, "ABI libstems no disponible"); return 0; }
     try {
         stems_context_config_v1 config{};
         config.size = sizeof(config);
         api->context_config_init(&config);
         const char* model = jni->GetStringUTFChars(path, nullptr);
-        if (!model) return nullptr;
+        if (!model) return 0;
         config.model_path = model;
         config.device = "cpu";
         config.cpu_threads = 4;
@@ -36,8 +31,32 @@ Java_com_trackseparator_probe_NeuralEngine_separate(JNIEnv* jni, jclass, jstring
         api->error_init(&error);
         auto status = api->context_create(&config, &raw, &error);
         jni->ReleaseStringUTFChars(path, model);
-        if (status != STEMS_STATUS_OK_V1 || !raw) { fail(jni, "No se pudo abrir el modelo HTDemucs"); return nullptr; }
-        std::unique_ptr<stems_context, decltype(api->context_destroy)> context(raw, api->context_destroy);
+        if (status != STEMS_STATUS_OK_V1 || !raw) { fail(jni, "No se pudo abrir el modelo HTDemucs"); return 0; }
+        return reinterpret_cast<jlong>(raw);
+    } catch (...) {
+        fail(jni, "No se pudo abrir el motor neuronal");
+        return 0;
+    }
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_trackseparator_probe_NeuralEngine_close(JNIEnv*, jclass, jlong handle) {
+    if (handle) stems_get_api(STEMS_ABI_VERSION_1)->context_destroy(reinterpret_cast<stems_context*>(handle));
+}
+
+extern "C" JNIEXPORT jfloatArray JNICALL
+Java_com_trackseparator_probe_NeuralEngine_run(JNIEnv* jni, jclass, jlong handle, jshortArray pcm) {
+    const auto length = jni->GetArrayLength(pcm);
+    if (length < 2 || length > 48000 * 2 * 7 || length % 2 || !handle) {
+        fail(jni, "PCM estéreo inválido");
+        return nullptr;
+    }
+    const auto* api = stems_get_api(STEMS_ABI_VERSION_1);
+    auto* raw = reinterpret_cast<stems_context*>(handle);
+    try {
+        stems_error_v1 error{};
+        error.size = sizeof(error);
+        api->error_init(&error);
         stems_model_info_v1 info{};
         info.size = sizeof(info);
         api->model_info_init(&info);

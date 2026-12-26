@@ -11,6 +11,11 @@ public final class CaptureService extends Service {
     static volatile String status = "Captura detenida";
     static volatile boolean running;
     static volatile boolean monitor;
+    static volatile boolean neuralEnabled;
+    static volatile int neuralSeconds = 4;
+    static volatile boolean[] stems = {true,true,true,true};
+    static volatile String neuralStatus = "DSP (no neuronal)";
+    static volatile String neuralDelay = "";
     static volatile String route = "Sin salida activa";
     static volatile String chord = "—";
     static volatile String lyrics = "";
@@ -79,12 +84,30 @@ public final class CaptureService extends Service {
         short[] samples = new short[4096];
         long lastSignal = -1;
         AudioTrack output = null;
+        NeuralLive neural = null;
         String language = guideLanguage;
         NativeGuide transcription = language == null ? null : new NativeGuide(this, language);
         long captureFrames = 0;
         try {
             while (!stopRequested) {
-                if (monitor && output == null) {
+                if (neural != null && neural.failed) neuralEnabled = false;
+                if (neural != null && neural.closing() && neural.finished()) {
+                    neuralStatus = neural.failed ? "HTDemucs falló; DSP activo" : "DSP (no neuronal)";
+                    neuralDelay = "";
+                    neural = null;
+                }
+                boolean neuralMode = monitor && neuralEnabled && NeuralEngine.AVAILABLE;
+                if (neuralMode && neural == null) neural = new NeuralLive(this, neuralSeconds);
+                if (!neuralMode && neural != null) {
+                    neural.close();
+                    if (neural.finished()) {
+                        neural = null;
+                        neuralStatus = "DSP (no neuronal)";
+                        neuralDelay = "";
+                    }
+                }
+                if (neural != null && output != null) { output.release(); output = null; }
+                if (monitor && neural == null && output == null) {
                     output = createOutput();
                     output.play();
                 } else if (!monitor && output != null) {
@@ -118,14 +141,16 @@ public final class CaptureService extends Service {
                     transcription.accept(samples, count);
                 lyrics = reference != null ? reference.at(captureFrames / 48000.0 + lyricOffset)
                         : clock != null ? clock.current() : transcription == null ? "" : transcription.text;
-                if (output != null && count > 0) {
+                if (neuralMode && neural != null && !neural.closing() && count > 0) {
+                    neural.accept(samples, count);
+                } else if (output != null && count > 0) {
                     Gains levels = gains;
                     mix.process(samples, count, mode, levels.first(), levels.second(), levels.third());
                     int written = output.write(samples, 0, count, AudioTrack.WRITE_BLOCKING);
                     if (written < 0) throw new IllegalStateException("Salida de audio no disponible");
                     AudioDeviceInfo device = output.getRoutedDevice();
                     route = device == null ? "Android aún no informa la salida" : "Escucha: " + device.getProductName();
-                } else {
+                } else if (neural == null) {
                     route = "Sin salida activa";
                 }
             }
@@ -135,6 +160,7 @@ public final class CaptureService extends Service {
                 stopSelf();
             }
         } finally {
+            if (neural != null) neural.close();
             if (transcription != null) transcription.close();
             if (output != null) output.release();
             route = "Sin salida activa";
@@ -151,7 +177,7 @@ public final class CaptureService extends Service {
         } catch (IllegalArgumentException ignored) {}
     }
 
-    private AudioTrack createOutput() {
+    static AudioTrack createOutput() {
         int minimum = AudioTrack.getMinBufferSize(48000, AudioFormat.CHANNEL_OUT_STEREO,
                 AudioFormat.ENCODING_PCM_16BIT);
         if (minimum <= 0) throw new IllegalStateException("Formato de salida no disponible");

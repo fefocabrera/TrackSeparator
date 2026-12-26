@@ -46,8 +46,8 @@ android {
         applicationId 'com.trackseparator.probe'
         minSdk 34
         targetSdk 35
-        versionCode 4
-        versionName '0.4-neural-preview'
+        versionCode 5
+        versionName '0.5-neural-live'
         ndk { abiFilters 'arm64-v8a', 'x86_64' }
     }
 }
@@ -57,3 +57,33 @@ def neuralLibs = providers.gradleProperty('neuralLibs')
 if (neuralLibs.isPresent()) {
     android.sourceSets.main.jniLibs.srcDir(neuralLibs.get())
 }
+
+def bundledModel = layout.buildDirectory.dir('generated/htdemucs-assets')
+def prepareHtdemucs = tasks.register('prepareHtdemucs') {
+    def local = providers.gradleProperty('htdemucsFile')
+    if (local.isPresent()) inputs.file(local.get())
+    def target = bundledModel.map { it.file('htdemucs-42M-v1.0-F16.gguf') }
+    outputs.file(target)
+    doLast {
+        def destination = target.get().asFile
+        def digest = '0531c009533f69d292f71263815d447ce23224062fbf6335db19d3577efb87c7'
+        if (destination.isFile() && java.security.MessageDigest.getInstance('SHA-256').digest(destination.bytes).encodeHex().toString() == digest) return
+        destination.parentFile.mkdirs()
+        def temporary = new File(destination.parentFile, 'htdemucs.download')
+        try {
+            if (local.isPresent()) {
+                java.nio.file.Files.copy(file(local.get()).toPath(), temporary.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+            } else {
+                def connection = new URI('https://huggingface.co/thepatch/htdemucs-GGUF/resolve/2108da44a1102a16b96046977fd4c079435a072c/htdemucs-42M-v1.0-F16.gguf').toURL().openConnection()
+                connection.connectTimeout = 15000
+                connection.readTimeout = 30000
+                connection.inputStream.withCloseable { input -> temporary.withOutputStream { output -> output << input } }
+            }
+            if (temporary.length() != 105072000 || java.security.MessageDigest.getInstance('SHA-256').digest(temporary.bytes).encodeHex().toString() != digest)
+                throw new GradleException('HTDemucs model hash mismatch')
+            java.nio.file.Files.move(temporary.toPath(), destination.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+        } finally { temporary.delete() }
+    }
+}
+android.sourceSets.main.assets.srcDir(bundledModel)
+tasks.matching { it.name == 'preBuild' }.configureEach { dependsOn(prepareHtdemucs) }
