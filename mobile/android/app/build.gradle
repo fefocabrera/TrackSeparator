@@ -7,6 +7,8 @@ def fetchWhisperModel = tasks.register('fetchWhisperModel') {
     outputs.file(target)
     doLast {
         def destination = target.get().asFile
+        if (destination.isFile() &&
+                java.security.MessageDigest.getInstance('SHA-256').digest(destination.bytes).encodeHex().toString() == modelHash) return
         destination.parentFile.mkdirs()
         def temporary = new File(destination.parentFile, 'ggml-base-q5_1.download')
         try {
