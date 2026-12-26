@@ -14,6 +14,7 @@ parser.add_argument("--guide-runtime", type=Path, required=True,
                     help="Directory with guide_voice.exe and whisper.cpp LICENSE")
 parser.add_argument("--madmom-source", type=Path, required=True,
                     help="Checkout of madmom-infer including its notices")
+parser.add_argument("--output", type=Path, help="Optional destination ZIP")
 args = parser.parse_args()
 models = args.models
 worker = prototype / "quality-beta" / "separate_hybrid_xumx.py"
@@ -25,13 +26,15 @@ if hashlib.sha256(model.read_bytes()).hexdigest() != expected:
 output = folder / "output"
 output.mkdir(exist_ok=True)
 version = (folder / "VERSION").read_text().strip()
-target = output / f"Spotify-Stem-Filter-Windows-{version}.zip"
+target = args.output or output / f"Live-Track-Separator-Windows-{version}.zip"
+target.parent.mkdir(parents=True, exist_ok=True)
 with ZipFile(target, "w", compression=ZIP_DEFLATED) as archive:
     for name in ("app.py", "audio_routing.py", "live_guide.py", "karaoke.py", "requirements.txt", "Start.cmd",
                  "README.md", "VERSION"):
         archive.write(folder / name, name)
     archive.write(worker, worker.name)
-    for name in ("separation_modes.json", "refine.py", "openunmix_core.py", "guide_worker.py"):
+    for name in ("separation_modes.json", "refine.py", "openunmix_core.py", "guide_worker.py",
+                 "reference_lyrics.py", "guide_metadata.py"):
         archive.write(worker.with_name(name), name)
     archive.write(models / "xumx_slicq_v2.json", "models/xumx_slicq_v2.json")
     archive.write(model, "models/xumx_slicq_v2.onnx", compress_type=ZIP_STORED)

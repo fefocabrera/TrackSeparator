@@ -9,7 +9,7 @@ PACKAGES="$ROOT/stemgenrt/.venv-benchmark/lib/python3.12/site-packages"
 
 sh "$PROJECT/build-quality-beta.sh"
 VERSION=$(cat "$PROJECT/app-version.txt")
-SOURCE="$OUTPUT/Spotify Stem Filter $VERSION Beta.app"
+SOURCE="$OUTPUT/Live Track Separator $VERSION Beta.app"
 NAME=$(basename "$SOURCE" .app)
 STAGE=$(mktemp -d "${TMPDIR:-/tmp}/trackseparator-dmg.XXXXXXXX")
 trap 'rm -rf "$STAGE"' EXIT
@@ -28,7 +28,10 @@ find "$RESOURCES" -name '*.pyc' -delete
 cp "$ROOT/streaming-prototype/vendor/madmom-infer/LICENSE" "$RESOURCES/madmom-infer-LICENSE"
 cp "$ROOT/streaming-prototype/vendor/madmom-infer/NOTICE" "$RESOURCES/madmom-infer-NOTICE"
 
-codesign --force --deep --sign - --timestamp=none "$APP"
+codesign --force --deep --sign "${TRACKSEPARATOR_SIGN_IDENTITY:--}" --timestamp=none "$APP"
+if [ -n "${TRACKSEPARATOR_SIGN_IDENTITY:-}" ] && [ -n "${TRACKSEPARATOR_ENTITLEMENTS:-}" ]; then
+  codesign --force --sign "$TRACKSEPARATOR_SIGN_IDENTITY" --entitlements "$TRACKSEPARATOR_ENTITLEMENTS" --timestamp=none "$APP"
+fi
 codesign --verify --deep --strict "$APP"
 
 # Run the bundled worker with a different working directory and a clean environment.

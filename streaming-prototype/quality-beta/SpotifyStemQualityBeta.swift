@@ -835,6 +835,23 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     private let status = NSTextField(wrappingLabelWithString: "Elegí una salida e iniciá el filtro.")
     private let startButton = NSButton(title: "Iniciar filtro", target: nil, action: nil)
     private let guideSwitch = NSButton(checkboxWithTitle:"Letra y acordes", target:nil, action:nil)
+    private let catalogSwitch = NSButton(checkboxWithTitle:"Catálogo y Shazam", target:nil, action:nil)
+    private var referenceLyricsURL: URL?
+
+    @objc private func chooseReferenceLyrics(_ button: NSButton) {
+        if referenceLyricsURL != nil {
+            referenceLyricsURL = nil
+            button.title = "Elegir letra LRC"
+            return
+        }
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = [UTType(filenameExtension: "lrc") ?? .plainText]
+        if panel.runModal() == .OK {
+            referenceLyricsURL = panel.url
+            button.title = "Quitar letra LRC"
+        }
+    }
     private let language = NSPopUpButton()
     private let guideText = NSTextView()
     private let scroll = GuideScrollView()
@@ -850,7 +867,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         lead.isEnabled = guideSwitch.state == .off
         archived=false
         follow=true
-        engine.guide.configure(guideSwitch.state == .on && startButton.title == "Detener", language:language.indexOfSelectedItem == 1 ? "en-US" : "es-ES", extended:activeGuideAnticipation == 10)
+        engine.guide.configure(guideSwitch.state == .on && startButton.title == "Detener", language:language.indexOfSelectedItem == 1 ? "en-US" : "es-ES", extended:activeGuideAnticipation == 10, reference:referenceLyricsURL, catalog:catalogSwitch.state == .on)
     }
     @objc private func resumeGuide() { archived=false; follow=true; lastRange=nil; refreshGuide() }
     @objc private func history() {
@@ -905,7 +922,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         let menu = NSMenu()
         let appItem = NSMenuItem()
         let appMenu = NSMenu()
-        appMenu.addItem(withTitle:"Salir de Spotify Stem Filter", action:#selector(NSApplication.terminate(_:)), keyEquivalent:"q")
+        appMenu.addItem(withTitle:"Salir de Live Track Separator", action:#selector(NSApplication.terminate(_:)), keyEquivalent:"q")
         appItem.submenu = appMenu
         menu.addItem(appItem)
         NSApp.mainMenu = menu
@@ -1013,7 +1030,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 675),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable],
                           backing: .buffered, defer: false)
-        window.title = "Track Separator"
+        window.title = "Live Track Separator"
         window.appearance = NSAppearance(named: .darkAqua)
         window.backgroundColor = Studio.background
         window.contentMinSize = NSSize(width: 620, height: 590)
@@ -1038,7 +1055,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         mark.heightAnchor.constraint(equalToConstant: 24).isActive = true
         mark.setAccessibilityElement(false)
         let identity = column([
-            label("Track Separator", size: 22, weight: .semibold),
+            label("Live Track Separator", size: 22, weight: .semibold),
             label("Mezclador en vivo", size: 12, color: Studio.secondary),
         ], spacing: 2)
         let actionCell = StudioActionCell(textCell: "Iniciar filtro")
@@ -1111,7 +1128,11 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         preparePicker(lead, label: "Anticipo", target: nil)
         lead.toolTip = "Desmarcá Activar guía para cambiar el anticipo del próximo inicio."
         lead.isEnabled = guideSwitch.state == .off
-        guide.addArrangedSubview(row([guideSwitch, language, lead]))
+        let referenceButton = NSButton(title:"Elegir letra LRC", target:self, action:#selector(chooseReferenceLyrics(_:)))
+        guide.addArrangedSubview(row([guideSwitch, language, lead, referenceButton]))
+        catalogSwitch.target = self
+        catalogSwitch.action = #selector(guideChanged)
+        guide.addArrangedSubview(catalogSwitch)
         let history = NSButton(title: "Guías guardadas…", target: self, action: #selector(history))
         let follow = NSButton(title: "Volver al momento actual", target: self, action: #selector(resumeGuide))
         for button in [history, follow] {
@@ -1226,7 +1247,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         if sliders.count > 4 { engine.setBlend(Float(sliders[4].doubleValue)) }
         archived=false; follow=true
         activeGuideAnticipation = guideSwitch.state == .on ? guideAnticipation : 0
-        engine.guide.configure(guideSwitch.state == .on, language:language.indexOfSelectedItem == 1 ? "en":"es", extended:activeGuideAnticipation == 10)
+        engine.guide.configure(guideSwitch.state == .on, language:language.indexOfSelectedItem == 1 ? "en":"es", extended:activeGuideAnticipation == 10, reference:referenceLyricsURL, catalog:catalogSwitch.state == .on)
         engine.start(outputDevice: outputDevices[devicePicker.indexOfSelectedItem].id,
                      mode: modePicker.indexOfSelectedItem, lead: activeGuideAnticipation)
     }

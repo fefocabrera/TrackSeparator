@@ -1,4 +1,4 @@
-# Spotify Stem Filter para Windows
+# Live Track Separator para Windows
 
 Beta para Windows 11 x64 con los cuatro modos de separación y los motores de letra y acordes de macOS.
 
@@ -6,7 +6,7 @@ Beta para Windows 11 x64 con los cuatro modos de separación y los motores de le
 
 1. Instalá [Python 3.12 x64](https://www.python.org/downloads/windows/) con el lanzador `py`.
 2. Instalá [VB-CABLE](https://vb-audio.com/Cable/) desde el sitio del fabricante. Windows pide autorización para instalar el controlador. Reiniciá si el instalador lo indica.
-3. Ejecutá **Spotify-Stem-Filter-Windows-…-Setup.exe** y después abrí **Spotify Stem Filter** desde el menú Inicio. El instalador incluye los modelos. La primera vez se instalan las dependencias de Python y se necesita Internet.
+3. Ejecutá **Live-Track-Separator-Windows-…-Setup.exe** y después abrí **Live Track Separator** desde el menú Inicio. El instalador incluye los modelos. La primera vez se instalan las dependencias de Python y se necesita Internet.
 4. Después del reinicio, abrí **Configuración → Sistema → Sonido** y comprobá que la salida predeterminada sea la que usabas antes de instalar el controlador. Si Windows eligió **CABLE Input**, volvé a seleccionar tu salida habitual, por ejemplo **Headphones (Realtek)**.
 
 ## Filtrar YouTube en Google Chrome o Spotify
@@ -29,6 +29,12 @@ Elegí el **Modo** con el filtro detenido.
 | HT híbrido | HTDemucs y XUMX-SliCQ v2 en ciclos de 16 s. Permite ajustar la mezcla entre modelos y necesita más tiempo de arranque |
 
 ## Letra y acordes
+
+Con el filtro detenido, **Elegir letra LRC** permite usar como referencia una letra sincronizada que tengas autorizada. La guía alinea la referencia con palabras que reconoce en el audio y conserva la detección de acordes. Para otra canción, quitá la referencia o elegí la que corresponda.
+
+Para conectar un catálogo autorizado, configurá `TRACKSEPARATOR_LYRICS_URL` antes de iniciar la app. Se consulta por HTTPS usando únicamente `title` y `artist` de una sesión activa que Windows exponga. El catálogo debe responder un JSON con esos mismos campos y `lrc`. La guía usa esa referencia cuando Whisper confirma la coincidencia. En macOS, esta integración toma los datos de Spotify si el sistema permite el acceso de automatización.
+
+**Consultar catálogo** habilita LRCLIB en Windows cuando no hay otro catálogo configurado. Usá el catálogo para letras que tengas autorización para mostrar. Si querés reconocer canciones cuando falta el título o artista, configurá `TRACKSEPARATOR_AUDD_TOKEN` y `TRACKSEPARATOR_AUDD_REQUEST_LIMIT` antes de abrir la app. El límite predeterminado es cero. Cada intento se registra antes de enviarse en el contador persistente de esta instalación, incluidos los intentos fallidos. El límite configurado se aplica al total de intentos y admite hasta 300. AudD recibe un fragmento de audio de hasta ocho segundos únicamente cuando está configurado y queda cuota. El contador local no cubre consumos con el mismo token fuera de TrackSeparator.
 
 Elegí el **Búfer inicial** antes de activar **Letra y acordes**. Están disponibles 0, 1, 2, 3, 4 y 10 segundos. Con la guía activa se reservan al menos 4 segundos de audio procesado. **10 s** usa más contexto para Whisper y DeepChroma. HT híbrido arranca con un ciclo de 16 segundos.
 

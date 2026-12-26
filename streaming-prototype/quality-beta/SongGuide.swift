@@ -1,4 +1,42 @@
 import AppKit
+import AVFoundation
+import ShazamKit
+
+private final class GuideShazam: NSObject, SHSessionDelegate {
+    let resultURL: URL
+    private let session = SHSession()
+    private let format = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 1)!
+
+    init(folder: URL) {
+        resultURL = folder.appendingPathComponent(".shazam-\(UUID().uuidString).json")
+        super.init()
+        session.delegate = self
+    }
+
+    func submit(_ samples: [Float], count: Int) {
+        guard FileManager.default.fileExists(atPath: resultURL.path + ".needed"),
+              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(count)),
+              let mono = buffer.floatChannelData?[0] else { return }
+        buffer.frameLength = AVAudioFrameCount(count)
+        for i in 0..<count { mono[i] = samples[i * 2] }
+        session.matchStreamingBuffer(buffer, at: nil)
+    }
+
+    func session(_ session: SHSession, didFind match: SHMatch) {
+        guard let item = match.mediaItems.first, let title = item.title, let artist = item.artist else { return }
+        guard let data = try? JSONSerialization.data(withJSONObject: [
+            "title": title, "artist": artist, "time": Date().timeIntervalSince1970
+        ]) else { return }
+        try? data.write(to: resultURL, options: .atomic)
+    }
+
+    func session(_ session: SHSession, didNotFindMatchFor signature: SHSignature, error: Error?) {}
+
+    deinit {
+        try? FileManager.default.removeItem(at: resultURL)
+        try? FileManager.default.removeItem(atPath: resultURL.path + ".needed")
+    }
+}
 
 struct WorkerRuntime {
     let python: URL
@@ -98,15 +136,24 @@ private final class GuideSession {
     var message = "Preparando letra y acordes…"
     var revision = 0
     let url: URL
+    private var shazam: GuideShazam?
 
-    init(language:String, folder:URL, extended:Bool) throws {
+    init(language:String, folder:URL, extended:Bool, reference:URL?, catalog:Bool) throws {
         url = folder.appendingPathComponent("Guía "+ISO8601DateFormatter().string(from:Date()).replacingOccurrences(of:":",with:"-")+" "+UUID().uuidString.prefix(4)+".json")
         let resources = Bundle.main.resourceURL!
         let runtime = WorkerRuntime(resources: resources)
         process.executableURL = runtime.python
         process.arguments = [resources.appendingPathComponent("guide_worker.py").path,language] + (extended ? ["extended"] : [])
         var env = runtime.environment
+        if catalog && env["TRACKSEPARATOR_LYRICS_URL"] == nil {
+            env["TRACKSEPARATOR_LYRICS_URL"] = "https://lrclib.net/api/search"
+        }
+        let enabled = (catalog || env["TRACKSEPARATOR_SHAZAM"] == "1") && env["TRACKSEPARATOR_LYRICS_URL"] != nil
+        let recognition = enabled && reference == nil ? GuideShazam(folder: folder) : nil
+        shazam = recognition
+        if let recognition { env["TRACKSEPARATOR_SHAZAM_RESULT"] = recognition.resultURL.path }
         env["XDG_CACHE_HOME"] = runtime.guideCache.path
+        if let reference { env["TRACKSEPARATOR_REFERENCE_LRC"] = reference.path }
         for key in ["OMP_NUM_THREADS","OPENBLAS_NUM_THREADS","VECLIB_MAXIMUM_THREADS"] { env[key]="1" }
         process.environment=env
         process.standardInput=input
@@ -171,6 +218,7 @@ private final class GuideSession {
             block.append(Data(bytes:&size,count:4))
             var samples=[Float](repeating:0,count:count*2)
             for i in 0..<count { samples[2*i]=(pcm[2*i]+pcm[2*i+1])*0.5; samples[2*i+1]=voice[i] }
+            self.shazam?.submit(samples, count: count)
             samples.withUnsafeBytes { block.append(contentsOf:$0) }
             try? self.input.fileHandleForWriting.write(contentsOf:block)
         }
@@ -184,14 +232,15 @@ final class SongGuide {
     private var notice=""
     var folder:URL { FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0].appendingPathComponent("TrackSeparator/Guías") }
     var active:Bool { lock.lock(); defer { lock.unlock() }; return session != nil }
-    func configure(_ on:Bool,language:String, extended:Bool = false) {
+    func configure(_ on:Bool,language:String, extended:Bool = false, reference:URL? = nil,
+                   catalog:Bool = false) {
         lock.lock(); let old=session; session=nil; lock.unlock()
         if let old { previous=old; old.finish() }
         notice=""
         if on {
             do {
                 try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
-                let next=try GuideSession(language:language.hasPrefix("en") ? "en":"es",folder:folder, extended:extended)
+                let next=try GuideSession(language:language.hasPrefix("en") ? "en":"es",folder:folder, extended:extended, reference:reference, catalog:catalog)
                 lock.lock(); session=next; lock.unlock()
             } catch { notice=error.localizedDescription }
         }

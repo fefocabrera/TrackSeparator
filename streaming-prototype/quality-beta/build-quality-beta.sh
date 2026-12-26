@@ -5,7 +5,7 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 PROJECT="$ROOT/streaming-prototype/quality-beta"
 STEMS="$ROOT/streaming-prototype/vendor/stems.cpp"
 VERSION=$(cat "$PROJECT/app-version.txt")
-APP="$PROJECT/output/Spotify Stem Filter $VERSION Beta.app"
+APP="$PROJECT/output/Live Track Separator $VERSION Beta.app"
 CONTENTS="$APP/Contents"
 MACOS="$CONTENTS/MacOS"
 SDK=/Library/Developer/CommandLineTools/SDKs/MacOSX15.4.sdk
@@ -34,6 +34,7 @@ if [ -d "$ROOT/streaming-prototype/models/guide" ]; then
 fi
 cp -R "$ROOT/streaming-prototype/vendor/madmom-infer/madmom_infer" "$CONTENTS/Resources/"
 cp "$PROJECT/guide_worker.py" "$CONTENTS/Resources/"
+cp "$PROJECT/reference_lyrics.py" "$PROJECT/guide_metadata.py" "$CONTENTS/Resources/"
 cp "$PROJECT/refine.py" "$PROJECT/openunmix_core.py" "$CONTENTS/Resources/"
 cp "$PROJECT/separate_hybrid_xumx.py" "$CONTENTS/Resources/separate_hybrid_xumx.py"
 cp "$PROJECT/separation_modes.json" "$CONTENTS/Resources/"
@@ -51,7 +52,7 @@ swiftc -parse-as-library -swift-version 5 \
   -module-cache-path "$SDK_CACHE" -sdk "$SDK" \
   -target x86_64-apple-macosx15.0 \
   -framework AppKit -framework AVFoundation -framework AudioToolbox \
-  -framework Speech -framework CoreAudio -lc++ \
+  -framework Speech -framework CoreAudio -framework ShazamKit -lc++ \
   "$PROJECT/SongGuide.swift" "$PROJECT/SpotifyStemQualityBeta.swift" "$MACOS/StereoRing.o" \
   "$MACOS/CoreAudioTapBridgeQuality.o" \
   -o "$MACOS/SpotifyStemFilter2Beta"
@@ -63,7 +64,7 @@ cat > "$CONTENTS/Info.plist" <<PLIST
 <dict>
   <key>CFBundleExecutable</key><string>SpotifyStemFilter2Beta</string>
   <key>CFBundleIdentifier</key><string>com.trackseparator.SpotifyStemFilterV329Beta</string>
-  <key>CFBundleName</key><string>Spotify Stem Filter $VERSION Beta</string>
+  <key>CFBundleName</key><string>Live Track Separator $VERSION Beta</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleVersion</key><string>$VERSION</string>
   <key>CFBundleShortVersionString</key><string>$VERSION</string>
@@ -71,6 +72,7 @@ cat > "$CONTENTS/Info.plist" <<PLIST
   <key>NSPrincipalClass</key><string>NSApplication</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSSpeechRecognitionUsageDescription</key><string>Reconocer la letra de la música que elegís analizar.</string>
+  <key>NSAppleEventsUsageDescription</key><string>Leer el título y el artista de Spotify para buscar la letra sincronizada cuando habilitás el catálogo.</string>
   <key>NSAudioCaptureUsageDescription</key>
   <string>Captura y silencia el audio de Spotify y procesos de Safari para separar instrumentos. Ableton y las demás aplicaciones quedan fuera; la canción no se guarda.</string>
 </dict>
@@ -79,5 +81,9 @@ PLIST
 
 rm -f "$MACOS/StereoRing.o" "$MACOS/CoreAudioTapBridgeQuality.o"
 printf 'APPL????' > "$CONTENTS/PkgInfo"
-codesign --force --deep --sign - --timestamp=none "$APP"
+if [ -n "${TRACKSEPARATOR_SIGN_IDENTITY:-}" ] && [ -n "${TRACKSEPARATOR_ENTITLEMENTS:-}" ]; then
+  codesign --force --sign "$TRACKSEPARATOR_SIGN_IDENTITY" --entitlements "$TRACKSEPARATOR_ENTITLEMENTS" --timestamp=none "$APP"
+else
+  codesign --force --deep --sign "${TRACKSEPARATOR_SIGN_IDENTITY:--}" --timestamp=none "$APP"
+fi
 printf 'App beta %s lista: %s\n' "$VERSION" "$APP"

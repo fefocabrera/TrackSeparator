@@ -10,7 +10,7 @@ import subprocess
 import sys
 from threading import Event, Lock, Thread
 import tkinter as tk
-from tkinter import messagebox, ttk
+from tkinter import filedialog, messagebox, ttk
 
 import numpy as np
 import sounddevice as sd
@@ -45,7 +45,8 @@ def is_virtual(device):
 
 
 class Session:
-    def __init__(self, source, destination, delay, report, mode, guide_language=None):
+    def __init__(self, source, destination, delay, report, mode, guide_language=None, reference=None,
+                 catalog=False):
         self.source = source
         self.destination = destination
         self.extended = bool(guide_language and delay >= 10)
@@ -62,6 +63,8 @@ class Session:
         self.ht_process = None
         self.blend = mode.get("blend", 0)
         self.guide_language = guide_language
+        self.reference = reference
+        self.catalog = catalog
         self.played_frames = 0
         self.clock = PlaybackClock()
 
@@ -208,7 +211,8 @@ class Session:
             if self.guide_language:
                 try:
                     guide = LiveGuide(WORKER.with_name("guide_worker.py"), self.guide_language,
-                                      self.report, extended=self.extended)
+                                      self.report, extended=self.extended, reference=self.reference,
+                                      catalog=self.catalog)
                 except OSError as error:
                     self.report("guide_error", str(error))
                 else:
@@ -352,7 +356,7 @@ class App:
         self.messages = Queue()
         self.closing = False
         self.guide_enabled = False
-        root.title("Track Separator")
+        root.title("Live Track Separator")
         root.protocol("WM_DELETE_WINDOW", self.close)
         studio_theme(root)
         root.geometry("820x775")
@@ -372,7 +376,7 @@ class App:
             left = 2 + index * 6
             mark.create_rectangle(left, 25 - height, left + 3, 25, fill="#d98957", width=0)
         mark.grid(row=0, column=0, rowspan=2, sticky="w", padx=(0, 10))
-        ttk.Label(header, text="Track Separator", style="Heading.TLabel").grid(row=0, column=1, sticky="w")
+        ttk.Label(header, text="Live Track Separator", style="Heading.TLabel").grid(row=0, column=1, sticky="w")
         ttk.Label(header, text="Mezclador en vivo", style="Subtitle.TLabel").grid(row=1, column=1, sticky="w")
         self.toggle_button = ttk.Button(header, text="Iniciar filtro", command=self.toggle,
                                         style="Primary.TButton")
@@ -429,7 +433,13 @@ class App:
             guide, state="readonly", values=("Desactivada", "Español", "English"), width=14)
         self.guide_language.grid(row=0, column=2, sticky="e", pady=(0, 4))
         self.guide_language.current(0)
+        self.catalog = tk.BooleanVar()
+        self.catalog_button = ttk.Checkbutton(guide, text="Consultar catálogo", variable=self.catalog)
+        self.catalog_button.grid(row=0, column=0, sticky="w")
         self.guide_language.bind("<<ComboboxSelected>>", self.update_guide_controls)
+        self.reference_path = None
+        self.reference_button = ttk.Button(guide, text="Elegir letra LRC", command=self.select_reference)
+        self.reference_button.grid(row=0, column=1, sticky="e", padx=(0, 6))
         self.controls += (self.guide_language,)
         self.guide_view = KaraokeView(guide)
         self.guide_view.grid(row=1, column=0, columnspan=3, sticky="nsew")
@@ -610,12 +620,24 @@ class App:
                                self.outputs[self.destination.current()][0],
                                int(self.delay.get().split()[0]),
                                lambda key, value: self.messages.put((key, value)),
-                               MODES[self.mode.current()], language)
+                               MODES[self.mode.current()], language, self.reference_path, self.catalog.get())
         self.update_gains()
         for control in (*self.controls, self.refresh_button, self.direct_button):
             control.configure(state="disabled")
         self.toggle_button.configure(text="Detener")
+        self.reference_button.configure(state="disabled")
+        self.catalog_button.configure(state="disabled")
         Thread(target=self.session.run, daemon=True).start()
+
+    def select_reference(self):
+        if self.reference_path:
+            self.reference_path = None
+            self.reference_button.configure(text="Elegir letra LRC")
+            return
+        path = filedialog.askopenfilename(parent=self.root, filetypes=[("Letra sincronizada", "*.lrc")])
+        if path:
+            self.reference_path = Path(path)
+            self.reference_button.configure(text="Quitar letra LRC")
 
     def poll(self):
         while not self.messages.empty():
@@ -638,6 +660,8 @@ class App:
                     control.configure(state="readonly")
                 self.refresh_button.configure(state="normal")
                 self.direct_button.configure(state="normal")
+                self.reference_button.configure(state="normal")
+                self.catalog_button.configure(state="normal")
                 self.toggle_button.configure(text="Iniciar filtro", state="normal")
                 self.update_guide_controls()
                 filter_error = self.status.get() if self.status.get().startswith("Error:") else ""

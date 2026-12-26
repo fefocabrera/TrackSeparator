@@ -10,6 +10,8 @@ import numpy as np
 from scipy.signal import resample_poly
 from madmom_infer.audio.chroma import DeepChromaProcessor
 from madmom_infer.features.chords import DeepChromaChordRecognitionProcessor
+from reference_lyrics import ReferenceLyrics
+from guide_metadata import MetadataLookup
 
 RATE = 48000
 resources = Path(__file__).resolve().parent
@@ -70,6 +72,18 @@ def main():
     pending = np.empty((0, 2), dtype='float32')
     start = 0
     committed = 0
+    reference = None
+    lookup = None
+    if filename := os.environ.get("TRACKSEPARATOR_REFERENCE_LRC"):
+        try:
+            reference = ReferenceLyrics(Path(filename).read_text(encoding="utf-8-sig"))
+        except (OSError, UnicodeError):
+            pass
+    if reference is None and (endpoint := os.environ.get("TRACKSEPARATOR_LYRICS_URL")):
+        try:
+            lookup = MetadataLookup(endpoint)
+        except ValueError:
+            pass
     extended = sys.argv[2:] == ["extended"]
     step = (3 if extended else 2) * RATE
     future_context = (3 if extended else 2) * RATE
@@ -85,8 +99,15 @@ def main():
         confirmed = [[t, label] for t, label in chords if left < t < right]
         if previous is not None:
             confirmed.insert(0, [left, previous])
-        emit(start=left, end=right, chords=confirmed,
-             words=[[t, word] for t, word in words if left <= t < right])
+        active_reference = reference or (lookup.reference if lookup else None)
+        if lookup and lookup.missing_track and lookup.audd_key and lookup.audd_limit and len(window) >= 6 * RATE:
+            sample = window[-8 * RATE:, 0]
+            if np.max(np.abs(sample)) > .01:
+                pcm = resample_poly(sample, 1, 3)
+                lookup.submit_sample(np.clip(pcm * 32768, -32768, 32767).astype("<i2").tobytes())
+        shown_words = (active_reference.correct(words, left, right) if active_reference else
+                       [[t, word] for t, word in words if left <= t < right])
+        emit(start=left, end=right, chords=confirmed, words=shown_words)
         committed = stop
 
     def flush():
@@ -108,6 +129,8 @@ def main():
                 continue
             if frame != start + len(pending):
                 flush()
+                if reference:
+                    reference.offset = None
                 start = committed = frame
                 pending = pending[:0]
             pending = np.concatenate([pending, block])
@@ -121,6 +144,8 @@ def main():
                 start += keep
         flush()
     finally:
+        if lookup:
+            lookup.stop.set()
         child.stdin.close()
         child.wait()
 

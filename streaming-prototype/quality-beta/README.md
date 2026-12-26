@@ -1,4 +1,4 @@
-# Spotify Stem Filter 3.0 Beta
+# Live Track Separator 3.0 Beta
 
 ## Captura y apps incluidas
 
@@ -38,3 +38,6 @@ El PCM y los stems permanecen en memoria y no se guardan. Los logs guardan únic
 - XUMX-SliCQ v2 ONNX y HTDemucs F16 GGUF.
 - Inferencia C++ mediante [stems.cpp](https://github.com/betweentwomidnights/stems.cpp).
 - Pesos HTDemucs de [Demucs](https://github.com/facebookresearch/demucs).
+## Catálogo sincronizado y ShazamKit
+
+Elegí una letra LRC autorizada desde la guía o definí `TRACKSEPARATOR_LYRICS_URL=https://lrclib.net/api/search` en el entorno al lanzar la app. La consulta por metadatos usa título y artista de Spotify si autorizás el acceso de automatización. Con `TRACKSEPARATOR_SHAZAM=1`, la guía usa ShazamKit cuando faltan metadatos. Para probar el catálogo de Shazam, habilitá la capacidad en el App ID de Apple y firmá con tu identidad y permisos correspondientes mediante `TRACKSEPARATOR_SIGN_IDENTITY` y `TRACKSEPARATOR_ENTITLEMENTS`. El modo local admite letra y acordes sin esas credenciales.

@@ -242,7 +242,7 @@ int32_t ts_tap_start(void* handle, char* error, size_t errorCapacity) {
       NSString* aggregateUID = [NSString stringWithFormat:@"com.trackseparator.%@",
                                                           NSUUID.UUID.UUIDString];
       NSDictionary* aggregateDescription = @{
-        @kAudioAggregateDeviceNameKey: @"Spotify Stem Filter private capture",
+        @kAudioAggregateDeviceNameKey: @"Live Track Separator private capture",
         @kAudioAggregateDeviceUIDKey: aggregateUID,
         @kAudioAggregateDeviceIsPrivateKey: @YES,
         @kAudioAggregateDeviceIsStackedKey: @NO,

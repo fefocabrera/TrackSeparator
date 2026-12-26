@@ -35,7 +35,7 @@ jobs:
           $asset = $releases |
             Where-Object { !$_.draft -and $_.tag_name -like 'windows-v*' } |
             ForEach-Object { $_.assets } |
-            Where-Object { $_.name -match '^Spotify-Stem-Filter-Windows-[0-9]+\.[0-9]+\.[0-9]+(-beta)?-Setup\.exe$' } |
+            Where-Object { $_.name -match '^(Spotify-Stem-Filter|Live-Track-Separator)-Windows-[0-9]+\.[0-9]+\.[0-9]+(-beta)?-Setup\.exe$' } |
             Select-Object -First 1
           if (!$asset -or $asset.digest -notmatch '^sha256:[a-f0-9]{64}$') {
             throw 'No released Windows installer with a verified digest was found'
@@ -56,9 +56,12 @@ jobs:
           foreach ($name in 'app.py','audio_routing.py','live_guide.py','karaoke.py','Start.cmd','requirements.txt','README.md','VERSION') {
             Copy-Item -LiteralPath (Join-Path 'windows' $name) -Destination $payload -Force
           }
+          foreach ($name in 'guide_worker.py','guide_metadata.py','reference_lyrics.py') {
+            Copy-Item -LiteralPath (Join-Path 'streaming-prototype/quality-beta' $name) -Destination $payload -Force
+          }
           New-Item -ItemType Directory -Force windows/output
           $version = (Get-Content windows/VERSION -Raw).Trim()
-          $zip = "windows/output/Spotify-Stem-Filter-Windows-$version.zip"
+          $zip = "windows/output/Live-Track-Separator-Windows-$version.zip"
           & 7z a -mx=1 $zip "$payload/*"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Compile and test installer
@@ -103,9 +106,9 @@ jobs:
           set -eu
           installer=$(find packages -type f -name '*-Setup.exe')
           name=$(basename "$installer" -Setup.exe)
-          version=${name#Spotify-Stem-Filter-Windows-}
+          version=${name#Live-Track-Separator-Windows-}
           cat > release-notes.md <<'EOF'
-          Actualización para Windows 11 x64. Interfaz renovada del mezclador, con faders y porcentajes visibles. No cambia el motor de separación.
+          Live Track Separator para Windows 11 x64 con guía sincronizada y control de cuota para el reconocimiento opcional.
 
           Cerrá la versión anterior antes de instalar. Descargá **Setup.exe**. Requiere Python 3.12 x64 y VB-CABLE. [Guía de Windows](https://github.com/fefocabrera/TrackSeparator/blob/main/windows/README.md)
 
@@ -115,5 +118,5 @@ jobs:
           EOF
           sha256sum "$installer" | sed 's#  .*/#  #' >> release-notes.md
           gh release create "windows-v$version" "$installer#Descargar instalador Windows x64" \
-            --target "$GITHUB_SHA" --title "Spotify Stem Filter Windows $version" \
+            --target "$GITHUB_SHA" --title "Live Track Separator Windows $version" \
             --prerelease --latest=false --notes-file release-notes.md

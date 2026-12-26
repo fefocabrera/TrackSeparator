@@ -4,7 +4,7 @@ $ErrorActionPreference = 'Stop'
 $version = (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'VERSION') -Raw).Trim()
 if ($version -notmatch '^\d+\.\d+\.\d+(-beta)?$') { throw 'Versión de Windows inválida.' }
 $output = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot 'output')).Path
-$name = "Spotify-Stem-Filter-Windows-$version"
+$name = "Live-Track-Separator-Windows-$version"
 $payload = Join-Path $output ("installer-payload-" + [guid]::NewGuid())
 try {
     Expand-Archive -LiteralPath (Join-Path $output "$name.zip") -DestinationPath $payload

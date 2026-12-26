@@ -11,7 +11,7 @@ import numpy as np
 
 
 class LiveGuide:
-    def __init__(self, worker, language, report, extended=False):
+    def __init__(self, worker, language, report, extended=False, reference=None, catalog=False):
         if not worker.is_file():
             raise FileNotFoundError("Falta el motor de letra y acordes del paquete.")
         self.report = report
@@ -20,6 +20,10 @@ class LiveGuide:
         self.finishing = Event()
         flags = subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS
         env = dict(os.environ, OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1", MKL_NUM_THREADS="1")
+        if reference:
+            env["TRACKSEPARATOR_REFERENCE_LRC"] = str(reference)
+        if catalog:
+            env.setdefault("TRACKSEPARATOR_LYRICS_URL", "https://lrclib.net/api/search")
         command = [sys.executable, "-X", "utf8", "-u", str(worker), language]
         if extended:
             command.append("extended")

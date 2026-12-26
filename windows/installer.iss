@@ -1,11 +1,11 @@
 [Setup]
 AppId=TrackSeparator.Windows
-AppName=Spotify Stem Filter
+AppName=Live Track Separator
 AppVersion={#AppVersion}
 AppPublisher=TrackSeparator
 AppPublisherURL=https://github.com/fefocabrera/TrackSeparator
 DefaultDirName={localappdata}\Programs\TrackSeparator
-DefaultGroupName=Spotify Stem Filter
+DefaultGroupName=Live Track Separator
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
@@ -23,11 +23,14 @@ Name: "spanish"; MessagesFile: "compiler:Languages\Spanish.isl"
 Source: "{#Payload}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs
 
 [Icons]
-Name: "{group}\Spotify Stem Filter"; Filename: "{app}\Start.cmd"; WorkingDir: "{app}"
+Name: "{group}\Live Track Separator"; Filename: "{app}\Start.cmd"; WorkingDir: "{app}"
 Name: "{group}\Guía de Windows"; Filename: "{app}\README.md"
 
+[InstallDelete]
+Type: files; Name: "{group}\Spotify Stem Filter.lnk"
+
 [Run]
-Filename: "{app}\Start.cmd"; Description: "Abrir Spotify Stem Filter"; WorkingDir: "{app}"; Flags: shellexec postinstall nowait skipifsilent unchecked
+Filename: "{app}\Start.cmd"; Description: "Abrir Live Track Separator"; WorkingDir: "{app}"; Flags: shellexec postinstall nowait skipifsilent unchecked
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}\.venv"

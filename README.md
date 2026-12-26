@@ -1,4 +1,4 @@
-# TrackSeparator
+# Live Track Separator
 
 Prototipo para evaluar separación local y en vivo de stems en macOS, usando StemKit y StemgenRT como referencias. El alcance inicial aceptado es mezclar cuatro salidas con faders: voz, bajo, batería y `otros`; guitarra independiente queda para una iteración posterior.
 
@@ -92,7 +92,11 @@ La beta para Windows 11 x64 usa WASAPI y un cable de audio virtual para filtrar 
 
 Después de instalar VB-CABLE, verificá que Windows conserve tus auriculares, parlantes o interfaz como salida predeterminada. TrackSeparator conecta **Google Chrome** y **Spotify** a **CABLE Input** cuando detecta audio y restaura sus salidas al cerrar normalmente. Los pasos completos están en **Cómo configurar el audio** dentro de la app.
 
-### Cambios para Windows y macOS
+## Android
+
+La [beta de audio en vivo](mobile/android/README.md) permite probar la captura, dos filtros de escucha y la detección básica de acordes. Requiere Android 14 o posterior.
+
+## Cambios para Windows y macOS
 
 Aplicá los cambios de funcionalidad y modelos a ambos clientes. Los nombres y parámetros de los modos se mantienen en [separation_modes.json](streaming-prototype/quality-beta/separation_modes.json). Ambos paquetes usan los mismos pesos y comparten los workers de XUMX, Open-Unmix y HTDemucs. Para cambios de captura o dispositivos, implementá y verificá el comportamiento equivalente en WASAPI y Core Audio. Una actualización de separación debe probarse con audio en ambos sistemas antes de publicar.
 
@@ -100,8 +104,8 @@ Aplicá los cambios de funcionalidad y modelos a ambos clientes. Los nombres y p
 
 El DMG interno es para **Mac Intel con macOS 15 o posterior**. Incluye el entorno de ejecución y los modelos necesarios. Compartilo en privado para uso no comercial.
 
-1. Si recibiste un DMG, abrilo y arrastrá **Spotify Stem Filter** a **Aplicaciones**. Después intentá abrir la app desde esa carpeta.
-2. Si macOS bloquea la primera apertura, entrá a **Configuración del Sistema → Privacidad y seguridad** y elegí **Abrir de todos modos** para Spotify Stem Filter. Confirmá la apertura. macOS guarda la excepción para esa app. [Guía de Apple](https://support.apple.com/es-es/102445)
+1. Si recibiste un DMG, abrilo y arrastrá **Live Track Separator** a **Aplicaciones**. Después abrí la app desde esa carpeta.
+2. Si macOS bloquea la primera apertura, entrá a **Configuración del Sistema → Privacidad y seguridad** y elegí **Abrir de todos modos** para Live Track Separator. Confirmá la apertura. macOS guarda la excepción para esa app. [Guía de Apple](https://support.apple.com/es-es/102445)
 3. Dentro de la app, hacé clic en **Iniciar filtro**. Si macOS pide permiso para capturar audio del sistema, concedelo. Si macOS te pide reabrir la app para aplicar el permiso, cerrala y volvé a abrirla.
 
 La aprobación de apertura y el permiso de captura son dos pasos distintos. La app puede solicitar el permiso de captura una vez que macOS le permite arrancar.

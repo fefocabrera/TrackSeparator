@@ -1,0 +1,52 @@
+plugins { id 'com.android.application' }
+
+def modelDirectory = layout.buildDirectory.dir('generated/whisper-assets')
+def modelHash = '422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898'
+def fetchWhisperModel = tasks.register('fetchWhisperModel') {
+    def target = modelDirectory.map { it.file('ggml-base-q5_1.bin') }
+    outputs.file(target)
+    doLast {
+        def destination = target.get().asFile
+        destination.parentFile.mkdirs()
+        def temporary = new File(destination.parentFile, 'ggml-base-q5_1.download')
+        try {
+            def connection = new URI('https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base-q5_1.bin').toURL().openConnection()
+            connection.connectTimeout = 15000
+            connection.readTimeout = 30000
+            connection.inputStream.withCloseable { input ->
+                temporary.withOutputStream { output -> output << input }
+            }
+            def digest = java.security.MessageDigest.getInstance('SHA-256').digest(temporary.bytes).encodeHex().toString()
+            if (digest != modelHash) throw new GradleException('Whisper model hash mismatch')
+            java.nio.file.Files.move(temporary.toPath(), destination.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+        } finally {
+            temporary.delete()
+        }
+    }
+}
+
+android {
+    namespace 'com.trackseparator.probe'
+    compileSdk 35
+    ndkVersion '27.2.12479018'
+    sourceSets.main.assets.srcDir(modelDirectory)
+    externalNativeBuild {
+        cmake {
+            path 'src/main/cpp/CMakeLists.txt'
+            version '3.22.1'
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    defaultConfig {
+        applicationId 'com.trackseparator.probe'
+        minSdk 34
+        targetSdk 35
+        versionCode 3
+        versionName '0.3-live-beta'
+        ndk { abiFilters 'arm64-v8a', 'x86_64' }
+    }
+}
+tasks.matching { it.name == 'preBuild' }.configureEach { dependsOn(fetchWhisperModel) }
