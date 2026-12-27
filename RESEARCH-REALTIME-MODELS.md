@@ -1,5 +1,7 @@
 # Evaluación de modelos de separación en tiempo real
 
+Ver también: [cinco alternativas de Hugging Face y cómo compararlas con XUMX](MODELOS-HUGGING-FACE.md) (propuesta, sin mediciones locales).
+
 ## Decisión de implementación para esta Mac (2026-11-10)
 
 El objetivo operativo es practicar sobre Spotify; se acepta una demora fija en
