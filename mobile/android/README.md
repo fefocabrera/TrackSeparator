@@ -46,3 +46,12 @@ Esta versión reemplaza la importación manual de pesos de 0.4. El APK completo 
 4. El botón WAV local sigue disponible para una prueba con archivo autorizado. Las pistas son cuatro; Otros no es guitarra aislada. La prueba no usa reconocimiento de tipo de instrumento adicional.
 
 Compilación: usá build-neural.ps1 como arriba y pasá -PneuralLibs con las bibliotecas generadas. Opcionalmente pasá -PhtdemucsFile con el archivo oficial que ya tenés; Gradle usa el mismo hash fijado tanto para copia local como para descarga de compilación desde la revisión identificada. Sin JNI no se activa HTDemucs, aunque el asset exista. La fuente del modelo es https://huggingface.co/thepatch/htdemucs-GGUF/tree/2108da44a1102a16b96046977fd4c079435a072c. Cita: Rouard, Massa y Défossez, Hybrid Transformers for Music Source Separation, ICASSP 2023.
+
+## 0.6 Studio Beta — mezcla simplificada
+
+- Pantalla principal como escritorio: iniciar/detener, cuatro pistas, estado de captura y letra/acordes.
+- Iniciar mezcla solicita el consentimiento de Android y activa la separación neuronal incluida si está disponible.
+- Usá audio propio o autorizado. Si la fuente no permite capturarlo, la pantalla indica falta de señal. Android puede seguir reproduciendo la fuente original junto a la mezcla.
+- Los controles de pistas son activar/silenciar, no faders de ganancia. Si falla HTDemucs se detiene la escucha filtrada; no se presenta DSP o audio directo como separación de instrumentos.
+- Elegí el idioma de transcripción antes de iniciar. El panel Ajustes y diagnóstico contiene ventana, DSP, ruta, RTF y pruebas locales.
+- APK experimental; el funcionamiento y la experiencia visual requieren prueba en Android físico. El certificado de debug generado por CI puede diferir del de instalaciones anteriores.

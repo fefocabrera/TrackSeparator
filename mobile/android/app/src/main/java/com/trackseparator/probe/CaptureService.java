@@ -90,9 +90,12 @@ public final class CaptureService extends Service {
         long captureFrames = 0;
         try {
             while (!stopRequested) {
-                if (neural != null && neural.failed) neuralEnabled = false;
+                if (neural != null && neural.failed) {
+                    neuralEnabled = false;
+                    monitor = false;
+                }
                 if (neural != null && neural.closing() && neural.finished()) {
-                    neuralStatus = neural.failed ? "HTDemucs falló; DSP activo" : "DSP (no neuronal)";
+                    neuralStatus = neural.failed ? "HTDemucs falló; salida filtrada detenida" : "DSP (no neuronal)";
                     neuralDelay = "";
                     neural = null;
                 }

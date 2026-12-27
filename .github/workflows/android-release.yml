@@ -3,7 +3,7 @@ name: Build Android APK preview
 on:
   push:
     tags:
-      - 'android-v0.5.0-beta'
+      - 'android-v0.6.0-beta'
 
 permissions:
   contents: read
@@ -48,12 +48,14 @@ jobs:
           $source = 'mobile/android/app/src/main/java/com/trackseparator/probe'
           $testClasses = Join-Path $env:RUNNER_TEMP 'neural-tests'
           New-Item -ItemType Directory -Path $testClasses -Force | Out-Null
-          javac -encoding UTF-8 -cp "$env:ANDROID_HOME/platforms/android-35/android.jar" -d "$testClasses" "$source/NeuralEngine.java" "$source/NeuralWindows.java" mobile/android/neural/tests/NeuralWavCheck.java mobile/android/neural/tests/NeuralWindowsCheck.java
+          javac -encoding UTF-8 -cp "$env:ANDROID_HOME/platforms/android-35/android.jar" -d "$testClasses" "$source/NeuralEngine.java" "$source/NeuralWindows.java" mobile/android/neural/tests/NeuralWavCheck.java mobile/android/neural/tests/NeuralWindowsCheck.java "$source/StudioState.java" mobile/android/neural/tests/StudioStateCheck.java
           if ($LASTEXITCODE -ne 0) { throw 'Test compilation failed' }
           java -cp "$testClasses" com.trackseparator.probe.NeuralWavCheck
           if ($LASTEXITCODE -ne 0) { throw 'PCM test failed' }
           java -cp "$testClasses" com.trackseparator.probe.NeuralWindowsCheck
           if ($LASTEXITCODE -ne 0) { throw 'Queue test failed' }
+          java -cp "$testClasses" com.trackseparator.probe.StudioStateCheck
+          if ($LASTEXITCODE -ne 0) { throw 'Studio state test failed' }
       - name: Build APK and verify assets, signature and alignment
         shell: pwsh
         run: |
@@ -64,14 +66,14 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'APK compilation failed' }
           $release = Join-Path $env:RUNNER_TEMP 'android-release'
           New-Item -ItemType Directory -Path $release -Force | Out-Null
-          $apk = Join-Path $release 'TrackSeparator-Android-0.5.0-neural-live.apk'
+          $apk = Join-Path $release 'TrackSeparator-Android-0.6.0-studio.apk'
           Copy-Item -LiteralPath 'mobile/android/app/build/outputs/apk/debug/app-debug.apk' -Destination $apk
           & "$sdk/build-tools/35.0.0/apksigner.bat" verify --print-certs $apk
           if ($LASTEXITCODE -ne 0) { throw 'Signature verification failed' }
           & "$sdk/build-tools/35.0.0/zipalign.exe" -c -P 16 4 $apk
           if ($LASTEXITCODE -ne 0) { throw 'APK alignment failed' }
           $badging = & "$sdk/build-tools/35.0.0/aapt2.exe" dump badging $apk
-          if ($LASTEXITCODE -ne 0 -or ($badging -join [char]10) -notmatch "versionCode='5'" -or ($badging -join [char]10) -notmatch "versionName='0.5-neural-live'") { throw 'Wrong Android version' }
+          if ($LASTEXITCODE -ne 0 -or ($badging -join [char]10) -notmatch "versionCode='6'" -or ($badging -join [char]10) -notmatch "versionName='0.6-studio'") { throw 'Wrong Android version' }
           Add-Type -AssemblyName System.IO.Compression.FileSystem
           $archive = [IO.Compression.ZipFile]::OpenRead($apk)
           try {
@@ -127,6 +129,6 @@ jobs:
           cd dist
           sha256sum -c SHA256SUMS.txt
           gh release create "$TAG" --verify-tag --prerelease --latest=false \
-            --title "Track Separator Android 0.5.0 Beta" \
-            --notes "Android 14+. Incluye Whisper y HTDemucs, prueba sintética y separación por ventanas experimental. Compilación CI firmada con certificado debug diferente del APK privado: no puede actualizar esa instalación sin desinstalarla primero. No se ha validado captura/inferencia en un Android físico; la reproducción original puede seguir sonando." \
-            TrackSeparator-Android-0.5.0-neural-live.apk SHA256SUMS.txt
+            --title "Track Separator Android 0.6.0 Studio Beta" \
+            --notes "Android 14+. Interfaz de mezcla simplificada, HTDemucs y Whisper incluidos. Separación experimental con diagnóstico opcional. Compilación CI firmada con certificado debug diferente del APK privado: no puede actualizar esa instalación sin desinstalarla primero. No se ha validado captura/inferencia en un Android físico; la reproducción original puede seguir sonando." \
+            TrackSeparator-Android-0.6.0-studio.apk SHA256SUMS.txt

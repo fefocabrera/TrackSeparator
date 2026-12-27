@@ -53,7 +53,7 @@ final class NeuralLive implements AutoCloseable {
         } catch (Throwable error) {
             if (!stopped) {
                 failed = true;
-                CaptureService.neuralStatus = "Falló HTDemucs; se vuelve a DSP explícitamente";
+                CaptureService.neuralStatus = "Falló HTDemucs; salida filtrada detenida";
             }
         } finally { if (handle != 0) NeuralEngine.close(handle); if (locked) NeuralEngine.MODEL_LOCK.unlock(); stopped = true; player.interrupt(); }
     }
@@ -94,7 +94,7 @@ final class NeuralLive implements AutoCloseable {
             }
         } catch (InterruptedException ignored) {
         } catch (Throwable error) {
-            if (!stopped) { failed = true; CaptureService.neuralStatus = "Falló la salida neuronal; fallback DSP"; }
+            if (!stopped) { failed = true; CaptureService.neuralStatus = "Falló la salida neuronal; salida filtrada detenida"; }
         } finally {
             stopped = true;
             compute.interrupt();
