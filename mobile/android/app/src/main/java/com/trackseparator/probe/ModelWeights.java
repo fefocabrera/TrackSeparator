@@ -29,6 +29,13 @@ final class ModelWeights {
     }
 
     static void fetchSix(File target) throws Exception {
+        // installSix serializes requests. Remove leftovers from any process killed mid-transfer.
+        File[] abandoned = target.getParentFile().listFiles((directory, name) ->
+                name.startsWith("htdemucs-6s-") && name.endsWith(".part"));
+        if (abandoned != null) {
+            for (File part : abandoned) Files.deleteIfExists(part.toPath());
+        }
+        checkInterrupted();
         if (valid(target, SIX_SIZE, SIX_HASH)) return;
         HttpURLConnection connection = (HttpURLConnection) new URI(SIX_URL).toURL().openConnection();
         try {
@@ -50,7 +57,7 @@ final class ModelWeights {
 
     /** Verify before atomic publication. Leave any existing target untouched on error/interruption. */
     static void install(InputStream input, File target, long size, String hash) throws Exception {
-        File temp = File.createTempFile("htdemucs-", ".part", target.getParentFile());
+        File temp = File.createTempFile("htdemucs-6s-", ".part", target.getParentFile());
         try {
             MessageDigest sha = MessageDigest.getInstance("SHA-256");
             long total = 0;
