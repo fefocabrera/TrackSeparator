@@ -1,6 +1,6 @@
 # Live Track Separator para Windows
 
-Beta para Windows 11 x64 con los cuatro modos de separación y los motores de letra y acordes de macOS.
+Beta para Windows 11 x64 con los cuatro modos de separación originales, un modo experimental opcional de seis pistas y los motores de letra y acordes de macOS.
 
 ## Preparación
 
@@ -27,6 +27,9 @@ Elegí el **Modo** con el filtro detenido.
 | Intermedio | XUMX-SliCQ v2 con ventana de 4 s y avance de 2 s |
 | Fluido refinado | XUMX-SliCQ v2 combinado con Open-Unmix HQ |
 | HT híbrido | HTDemucs y XUMX-SliCQ v2 en ciclos de 16 s. Permite ajustar la mezcla entre modelos y necesita más tiempo de arranque |
+| HTDemucs · 6 pistas (experimental) | HTDemucs 6s nativo, ventanas de 7,5 s. Agrega controles independientes de guitarra y piano. Usa el motor y los pesos MIT incluidos; no cambia los cuatro modos anteriores. |
+
+El modo **Fluido** sigue siendo el predeterminado. Usá audio propio o que tengas autorizado para procesar; estos modelos trabajan localmente y no descargan canciones. Para probar seis pistas, elegí el modo nuevo con el filtro detenido, iniciá y ajustá las dos pistas adicionales. En seis pistas, «Otros» es el resto de la mezcla, no incluye deliberadamente guitarra ni piano. La voz estimada sigue disponible para la guía aunque su fader esté en cero. El modelo de seis fuentes no garantiza aislamiento perfecto (especialmente piano) y puede tener cortes si el equipo no logra procesar cada ventana a tiempo. No se mezclan dos modelos en este modo. El búfer inicial es de al menos una ventana de 7,5 s más cálculo, y los cambios de fader se aplican a los próximos bloques. Si falta el motor/modelo o falla el procesamiento, detené y elegí Fluido. No se reemplaza automáticamente el audio con una separación de cuatro pistas que ignore los faders nuevos.
 
 ## Letra y acordes
 
@@ -36,7 +39,7 @@ Para conectar un catálogo autorizado, configurá `TRACKSEPARATOR_LYRICS_URL` an
 
 **Consultar catálogo** habilita LRCLIB en Windows cuando no hay otro catálogo configurado. Usá el catálogo para letras que tengas autorización para mostrar. Si querés reconocer canciones cuando falta el título o artista, configurá `TRACKSEPARATOR_AUDD_TOKEN` y `TRACKSEPARATOR_AUDD_REQUEST_LIMIT` antes de abrir la app. El límite predeterminado es cero. Cada intento se registra antes de enviarse en el contador persistente de esta instalación, incluidos los intentos fallidos. El límite configurado se aplica al total de intentos y admite hasta 300. AudD recibe un fragmento de audio de hasta ocho segundos únicamente cuando está configurado y queda cuota. El contador local no cubre consumos con el mismo token fuera de TrackSeparator.
 
-Elegí el **Búfer inicial** antes de activar **Letra y acordes**. Están disponibles 0, 1, 2, 3, 4 y 10 segundos. Con la guía activa se reservan al menos 4 segundos de audio procesado. **10 s** usa más contexto para Whisper y DeepChroma. HT híbrido arranca con un ciclo de 16 segundos.
+Elegí el **Búfer inicial** antes de activar **Letra y acordes**. Están disponibles 0, 1, 2, 3, 4 y 10 segundos. Con la guía activa se reservan al menos 4 segundos de audio procesado. **10 s** usa más contexto para Whisper y DeepChroma. HT híbrido arranca con un ciclo de 16 segundos. Seis pistas trabaja en ventanas de 7,5 segundos; la guía puede demorar más.
 
 El acorde figura encima de la letra. La guía resalta la palabra según la hora de salida del audio y desplaza la vista para mostrar la línea anterior, la actual y las próximas disponibles. Si desplazás la vista a mano, **Volver al momento actual** reactiva el seguimiento. Al detener el filtro se guarda la guía en **Documentos → TrackSeparator → Guías**. Podés reabrirla desde **Guías guardadas…**.
 
@@ -63,12 +66,16 @@ Si al conectar un dispositivo nuevo no aparece en la lista, cerrá la app y abri
 Usá los pesos XUMX y Open-Unmix del paquete de Mac y el archivo `htdemucs-42M-v1.0-F16.gguf` en la raíz del directorio de modelos. Extraé el [runtime stems.cpp v0.1.10 para Windows x64](https://github.com/betweentwomidnights/stems.cpp/releases/tag/v0.1.10) y compilá el worker compartido en ese directorio. Desde la raíz del repo, con Zig 0.15.2 y Python 3.12 disponibles:
 
 ```powershell
+python windows/prepare_six_model.py --models $models --licenses "$models/six-licenses"
 zig c++ -target x86_64-windows-gnu -std=c++17 -O2 -I $runtime streaming-prototype/quality-beta/htdemucs_sample_worker.cpp -o "$runtime/htdemucs_sample_worker.exe"
+python windows/smoke_six_worker.py --worker "$runtime/htdemucs_sample_worker.exe" --library "$runtime/stems.dll" --models $models
 cmake -S windows/guide -B windows/output/guide -DWHISPER_SOURCE="$whisperSource"
 cmake --build windows/output/guide --config Release
 python windows/package.py --models $models --ht-runtime $runtime --guide-runtime $guideRuntime --madmom-source $madmomSource
 powershell -File windows/build-installer.ps1 -Iscc $iscc
 ```
+
+La preparación del modelo descarga exclusivamente pesos y atribución MIT de una revisión fija de [htdemucs-GGUF](https://huggingface.co/thepatch/htdemucs-GGUF/tree/2108da44a1102a16b96046977fd4c079435a072c), y verifica SHA-256. No descarga canciones ni incorpora dependencias nuevas para el modo predeterminado. El smoke test usa exclusivamente tonos generados, comprueba formato, mezcla unitaria, voz de guía y silencio con todos los controles en cero. En el instalador se incluyen los pesos, pero solo se cargan cuando se selecciona el modo de seis pistas.
 
 Usá las [revisiones compartidas](../README.md) de whisper.cpp y madmom-infer. En `$guideRuntime` poné `guide_voice.exe` y la licencia de whisper.cpp. En `$models` incluí `ggml-base-q5_1.bin` y en `$models/guide` incluí `chroma_dnn.pkl`, `chords_dccrf.pkl` y su licencia. Los pesos DeepChroma provienen del [repositorio de modelos de madmom](https://github.com/CPJKU/madmom_models).
 

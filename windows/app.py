@@ -31,6 +31,9 @@ if not WORKER.exists():
     MODELS = worker_folder / "models"
 MODES = json.loads(WORKER.with_name("separation_modes.json").read_text("utf-8"))
 HT_RUNTIME = ROOT / "htdemucs"
+SIX_MODE = "htdemucs6"
+SIX_MODEL = "htdemucs_6s-27M-v1.0-F16.gguf"
+STEMS = ("Bajo", "Voz", "Otros", "Batería", "Guitarra", "Piano")
 
 
 def wasapi_devices():
@@ -75,7 +78,8 @@ class Session:
         self.report = report
         self.cancelled = Event()
         self.lock = Lock()
-        self.gains = (1., 1., 1., 1.)
+        self.stem_count = 6 if mode["id"] == SIX_MODE else 4
+        self.gains = (1.,) * self.stem_count
         self.process = None
         self.ht_process = None
         self.blend = mode.get("blend", 0)
@@ -114,24 +118,43 @@ class Session:
         hop_frames = int(self.mode["hop"] * RATE)
         gap_frames = round(self.mode.get("gap", 0) * RATE)
         cycle_frames = window_frames + gap_frames
-        if not (MODELS / "xumx_slicq_v2.onnx").is_file():
-            raise RuntimeError("Falta el modelo. Extraé el ZIP completo antes de iniciar.")
-        self.report("status", "Cargando el separador…")
-        command = [sys.executable, "-u", str(WORKER), "--model-dir", str(MODELS),
-                   "--seconds", str(self.mode["window"]), "--threads", "2", "--stream"]
-        if self.mode["refine"]:
-            if not (MODELS / "refined").is_dir():
-                raise RuntimeError("Faltan los pesos Open-Unmix del modo refinado.")
-            command.append("--refine")
         startup = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        env = dict(os.environ, OMP_NUM_THREADS="2", OPENBLAS_NUM_THREADS="1")
-        with self.lock:
-            if self.cancelled.is_set():
-                return
-            self.process = subprocess.Popen(command, stdin=subprocess.PIPE,
-                                            stdout=subprocess.PIPE, env=env,
-                                            creationflags=startup)
-        worker = self.process
+        six_mode = self.mode["id"] == SIX_MODE
+        if six_mode:
+            executable = HT_RUNTIME / "htdemucs_sample_worker.exe"
+            library = HT_RUNTIME / "stems.dll"
+            model = MODELS / SIX_MODEL
+            if not all(path.is_file() for path in (executable, library, model)):
+                raise RuntimeError("Falta el modelo o motor de seis pistas. Instalá el paquete actualizado "
+                                   "o elegí otro modo de separación.")
+            self.report("status", "Cargando HTDemucs de seis pistas…")
+            command = [str(executable), str(model), str(library), str(window_frames), "--six"]
+            with self.lock:
+                if self.cancelled.is_set():
+                    return
+                self.process = subprocess.Popen(command, stdin=subprocess.PIPE,
+                                                stdout=subprocess.PIPE, creationflags=startup)
+            worker = self.process
+        else:
+            if not (MODELS / "xumx_slicq_v2.onnx").is_file():
+                raise RuntimeError("Falta el modelo. Extraé el ZIP completo antes de iniciar.")
+            self.report("status", "Cargando el separador…")
+            command = [sys.executable, "-u", str(WORKER), "--model-dir", str(MODELS),
+                       "--seconds", str(self.mode["window"]), "--threads", "2", "--stream"]
+            if self.mode["refine"]:
+                if not (MODELS / "refined").is_dir():
+                    raise RuntimeError("Faltan los pesos Open-Unmix del modo refinado.")
+                command.append("--refine")
+            env = dict(os.environ, OMP_NUM_THREADS="2", OPENBLAS_NUM_THREADS="1")
+            with self.lock:
+                if self.cancelled.is_set():
+                    return
+                self.process = subprocess.Popen(command, stdin=subprocess.PIPE,
+                                                stdout=subprocess.PIPE, env=env,
+                                                creationflags=startup)
+            worker = self.process
+        if self.cancelled.is_set():
+            return
         if gap_frames:
             executable = HT_RUNTIME / "htdemucs_sample_worker.exe"
             library = HT_RUNTIME / "stems.dll"
@@ -200,7 +223,7 @@ class Session:
 
         def separate(process, audio, gains, framed=True, include_voice=False):
             frames = len(audio) | (1 << 31 if include_voice else 0)
-            header = struct.pack("<I4f", frames, *gains) if framed else struct.pack("<4f", *gains)
+            header = struct.pack(f"<I{len(gains)}f", frames, *gains) if framed else struct.pack("<4f", *gains)
             process.stdin.write(header)
             process.stdin.write(audio.tobytes())
             process.stdin.flush()
@@ -213,7 +236,7 @@ class Session:
                 raise RuntimeError("El separador devolvió muestras inválidas.")
             if include_voice:
                 voice = np.frombuffer(process.stdout.read(len(audio) * 4), dtype="<f4")
-                if len(voice) != len(audio):
+                if len(voice) != len(audio) or not np.isfinite(voice).all():
                     raise RuntimeError("El separador no devolvió la voz completa.")
                 return result, voice
             return result
@@ -249,17 +272,25 @@ class Session:
             playback_stream = stack.enter_context(sd.OutputStream(
                 device=self.destination, samplerate=RATE, channels=CHANNELS,
                 dtype="float32", callback=playback, extra_settings=settings))
-            while not self.cancelled.is_set():
-                line = worker.stdout.readline()
-                if not line:
-                    raise RuntimeError("El separador se cerró durante la carga. Revisá la ventana de inicio.")
-                if line.startswith(b"MODEL_READY\t"):
-                    break
+            if six_mode:
+                if worker.stdout.readline().strip() != b"MODEL_READY":
+                    if self.cancelled.is_set():
+                        return
+                    raise RuntimeError("No se pudo cargar HTDemucs de seis pistas. Probá el modo Fluido.")
+            else:
+                while not self.cancelled.is_set():
+                    line = worker.stdout.readline()
+                    if not line:
+                        raise RuntimeError("El separador se cerró durante la carga. Revisá la ventana de inicio.")
+                    if line.startswith(b"MODEL_READY\t"):
+                        break
             if self.cancelled.is_set():
                 return
             if gap_frames and self.ht_process.stdout.readline().strip() != b"MODEL_READY":
                 raise RuntimeError("No se pudo cargar HTDemucs.")
-            self.report("status", "Capturando cable virtual. Preparando el audio…")
+            self.report("status", "Capturando audio. El modo de seis pistas usa ventanas de 7,5 s "
+                        "más el tiempo de cálculo." if six_mode else
+                        "Capturando cable virtual. Preparando el audio…")
             window = np.empty((cycle_frames, CHANNELS), dtype=np.float32)
             tail = None
             filled = 0
@@ -302,6 +333,13 @@ class Session:
                             self.ht_process.terminate()
                         raise
                     hq = None
+                    filled = 0
+                elif six_mode:
+                    # Six-source frames are delivered continuously in complete native windows;
+                    # the four-source XUMX overlap branch is not involved.
+                    with self.lock:
+                        gains = self.gains
+                    output = separate_and_analyze(window, gains, window_frames)
                     filled = 0
                 else:
                     with self.lock:
@@ -439,15 +477,19 @@ class App:
         mixer.grid(row=2, sticky="ew", pady=(0, 8))
         mixer.columnconfigure(1, weight=1)
         self.gains = []
-        for row, name in enumerate(("Bajo", "Voz", "Otros", "Batería"), start=1):
-            ttk.Label(mixer, text=name, width=12).grid(row=row, column=0, sticky="w")
+        self.six_widgets = []
+        for row, name in enumerate(STEMS, start=1):
+            label = ttk.Label(mixer, text=name, width=12)
+            label.grid(row=row, column=0, sticky="w")
             value = tk.DoubleVar(value=1)
             self.gains.append(value)
-            self.slider(mixer, value, row)
+            scale, readout = self.slider(mixer, value, row)
+            if row > 4:
+                self.six_widgets.extend((label, scale, readout))
         self.blend = tk.DoubleVar(value=next(mode["blend"] for mode in MODES if mode.get("gap")))
         self.blend_label = ttk.Label(mixer, text="Mezcla híbrida")
-        self.blend_label.grid(row=5, column=0, sticky="w")
-        self.blend_control, self.blend_readout = self.slider(mixer, self.blend, 5)
+        self.blend_label.grid(row=7, column=0, sticky="w")
+        self.blend_control, self.blend_readout = self.slider(mixer, self.blend, 7)
         self.mode.bind("<<ComboboxSelected>>", self.update_mode)
         self.update_mode()
 
@@ -620,12 +662,18 @@ class App:
     def update_gains(self, _=None):
         if self.session:
             with self.session.lock:
-                self.session.gains = tuple(value.get() for value in self.gains)
+                self.session.gains = tuple(value.get() for value in self.gains[:self.session.stem_count])
                 self.session.blend = self.blend.get()
 
     def update_mode(self, _=None):
+        mode = MODES[self.mode.current()]
+        for widget in self.six_widgets:
+            if mode["id"] == SIX_MODE:
+                widget.grid()
+            else:
+                widget.grid_remove()
         for widget in (self.blend_label, self.blend_control, self.blend_readout):
-            if MODES[self.mode.current()].get("gap"):
+            if mode.get("gap"):
                 widget.grid()
             else:
                 widget.grid_remove()

@@ -11,14 +11,14 @@ final class NeuralEngine {
         catch (UnsatisfiedLinkError ignored) { loaded = false; }
         AVAILABLE = loaded;
     }
-    static native long open(String model);
+    static native long open(String model, int sources);
     static native float[] run(long handle, short[] pcm);
     static native void close(long handle);
     static final java.util.concurrent.locks.ReentrantLock MODEL_LOCK = new java.util.concurrent.locks.ReentrantLock();
-    static float[] separate(String model, short[] pcm) throws InterruptedException {
+    static float[] separate(String model, StemMode mode, short[] pcm) throws InterruptedException {
         MODEL_LOCK.lockInterruptibly();
         long handle = 0;
-        try { handle = open(model); return run(handle, pcm); }
+        try { handle = open(model, mode.count); return run(handle, pcm); }
         finally { if (handle != 0) close(handle); MODEL_LOCK.unlock(); }
     }
     private static final int LIMIT = 7 * 48000 * 2;
@@ -66,8 +66,8 @@ final class NeuralEngine {
         }
     }
 
-    static void play(float[] stems, boolean[] active) {
-        int length = stems.length / 4;
+    static void play(float[] stems, StemMode mode, boolean[] active) {
+        int length = mode.length(stems);
         android.media.AudioTrack track = new AudioTrack.Builder()
                 .setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
                         .setAllowedCapturePolicy(AudioAttributes.ALLOW_CAPTURE_BY_NONE).build())
@@ -81,12 +81,7 @@ final class NeuralEngine {
             track.play();
             for (int at = 0; at < length && !Thread.currentThread().isInterrupted();) {
                 int count = Math.min(mixed.length, length - at);
-                for (int i = 0; i < count; ++i) {
-                    float sum = 0;
-                    for (int stem = 0; stem < 4; ++stem)
-                        if (active[stem]) sum += stems[stem * length + at + i];
-                    mixed[i] = (short) Math.max(-32768, Math.min(32767, Math.round(sum * 32768)));
-                }
+                mode.mix(stems, active, length, at, mixed, count);
                 int written = track.write(mixed, 0, count, AudioTrack.WRITE_BLOCKING);
                 if (written <= 0) throw new IllegalStateException("No se pudo reproducir la mezcla");
                 at += written;

@@ -13,7 +13,8 @@ public final class CaptureService extends Service {
     static volatile boolean monitor;
     static volatile boolean neuralEnabled;
     static volatile int neuralSeconds = 4;
-    static volatile boolean[] stems = {true,true,true,true};
+    static volatile StemMode stemMode = StemMode.FOUR;
+    static volatile boolean[] stems = StemMode.allActive();
     static volatile String neuralStatus = "DSP (no neuronal)";
     static volatile String neuralDelay = "";
     static volatile String route = "Sin salida activa";
@@ -87,19 +88,23 @@ public final class CaptureService extends Service {
         long lastSignal = -1;
         AudioTrack output = null;
         NeuralLive neural = null;
+        StemMode selectedStemMode = stemMode;
         String language = guideLanguage;
         NativeGuide transcription = language == null ? null : new NativeGuide(this, language);
         long captureFrames = 0;
         try {
             while (!stopRequested) {
-                if (neural != null && neural.failed) neuralEnabled = false;
+                if (neural != null && neural.failed) {
+                    neuralEnabled = false;
+                    monitor = false;
+                }
                 if (neural != null && neural.closing() && neural.finished()) {
-                    neuralStatus = neural.failed ? "HTDemucs falló; DSP activo" : "DSP (no neuronal)";
+                    neuralStatus = neural.failed ? "HTDemucs falló; salida filtrada detenida" : "DSP (no neuronal)";
                     neuralDelay = "";
                     neural = null;
                 }
                 boolean neuralMode = monitor && neuralEnabled && NeuralEngine.AVAILABLE;
-                if (neuralMode && neural == null) neural = new NeuralLive(this, neuralSeconds);
+                if (neuralMode && neural == null) neural = new NeuralLive(this, neuralSeconds, selectedStemMode);
                 if (!neuralMode && neural != null) {
                     neural.close();
                     if (neural.finished()) {

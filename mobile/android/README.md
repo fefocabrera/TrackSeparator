@@ -46,3 +46,20 @@ Esta versión reemplaza la importación manual de pesos de 0.4. El APK completo 
 4. El botón WAV local sigue disponible para una prueba con archivo autorizado. Las pistas son cuatro; Otros no es guitarra aislada. La prueba no usa reconocimiento de tipo de instrumento adicional.
 
 Compilación: usá build-neural.ps1 como arriba y pasá -PneuralLibs con las bibliotecas generadas. Opcionalmente pasá -PhtdemucsFile con el archivo oficial que ya tenés; Gradle usa el mismo hash fijado tanto para copia local como para descarga de compilación desde la revisión identificada. Sin JNI no se activa HTDemucs, aunque el asset exista. La fuente del modelo es https://huggingface.co/thepatch/htdemucs-GGUF/tree/2108da44a1102a16b96046977fd4c079435a072c. Cita: Rouard, Massa y Défossez, Hybrid Transformers for Music Source Separation, ICASSP 2023.
+
+## 0.6 Studio Beta — mezcla simplificada
+
+- Pantalla principal como escritorio: iniciar/detener, cuatro pistas, estado de captura y letra/acordes.
+- Iniciar mezcla solicita el consentimiento de Android y activa la separación neuronal incluida si está disponible.
+- Usá audio propio o autorizado. Si la fuente no permite capturarlo, la pantalla indica falta de señal. Android puede seguir reproduciendo la fuente original junto a la mezcla.
+- Los controles de pistas son activar/silenciar, no faders de ganancia. Si falla HTDemucs se detiene la escucha filtrada; no se presenta DSP o audio directo como separación de instrumentos.
+- Elegí el idioma de transcripción antes de iniciar. El panel Ajustes y diagnóstico contiene ventana, DSP, ruta, RTF y pruebas locales.
+- APK experimental; el funcionamiento y la experiencia visual requieren prueba en Android físico. El certificado de debug generado por CI puede diferir del de instalaciones anteriores.
+
+## Modo opcional HTDemucs de seis pistas
+
+El modo inicial sigue siendo el HTDemucs de cuatro pistas incluido en el APK, sin cambios de pesos ni tamaño. En **Ajustes y diagnóstico → Modelo → Cambiar**, podés elegir seis pistas antes de iniciar la captura. La app solicita confirmación para descargar una sola vez **74,318,816 bytes** de pesos (no se descarga ninguna canción), valida su tamaño y SHA-256 y conserva una copia verificada en el almacenamiento privado. Una vez preparados, no necesitan conexión. Se puede volver a cuatro pistas desde el mismo botón sin volver a instalar ni descargar nada. El mezclador agrega Guitarra y Piano independientes; Otros es el resto de la mezcla. Las pruebas sintética y WAV también usan el modelo seleccionado. No se transmiten muestras de audio y siguen vigentes los permisos y restricciones de captura de Android: la fuente original puede seguir sonando.
+
+El modelo experimental usa HTDemucs 6s MIT, revisión GGUF de stems.cpp `2108da44a1102a16b96046977fd4c079435a072c`, archivo `htdemucs_6s-27M-v1.0-F16.gguf`, SHA-256 `37f766646feb272ab022d83f054f0d395f7326915b3edd72535adb7c432aba13`. Los pesos no se incorporan al APK ni al repositorio. La velocidad y calidad de audio en un Android físico siguen pendientes de prueba; no se garantiza tiempo real ni separación perfecta.
+
+`neural/tests/StemModeCheck.java` verifica mezcla y máscaras; `ModelWeightsCheck.java` verifica caché, errores e interrupciones con bytes sintéticos; ambos se ejecutan en CI. `NeuralHostCheck.java` es una prueba JNI opcional usando solo tonos artificiales, un build del JNI para el sistema anfitrión y las dos rutas de pesos verificados.

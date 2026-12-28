@@ -13,13 +13,15 @@ private struct SeparationMode: Decodable {
     let gap: Double?
     let blend: Float?
     let refine: Bool
+
+    var usesSixStems: Bool { id == "htdemucs6" }
 }
 
 private let separationModes: [SeparationMode] = {
     guard let url = Bundle.main.url(forResource: "separation_modes", withExtension: "json"),
           let data = try? Data(contentsOf: url),
           let modes = try? JSONDecoder().decode([SeparationMode].self, from: data),
-          Array(modes.prefix(4)).map(\.id) == ["fluid", "intermediate", "hybrid", "refined"] else {
+          modes.map(\.id) == ["fluid", "intermediate", "hybrid", "refined", "htdemucs6"] else {
         preconditionFailure("El paquete no incluye el catálogo de modos de separación válido.")
     }
     return modes
@@ -197,8 +199,10 @@ private final class SpotifyFilterEngine {
         controlLock.lock(); stopRequested = false; controlLock.unlock()
         let configuration = separationModes[mode]
         let useHybrid = configuration.gap != nil
+        let useSixStems = configuration.usesSixStems
         // With a longer playback buffer, amortize worker overhead over a two-second hop.
-        let timing = !useHybrid && lead >= 10 ? separationModes[1] : configuration
+        // The six-stem worker has its own fixed, contiguous window.
+        let timing = !useHybrid && !useSixStems && lead >= 10 ? separationModes[1] : configuration
         let windowDuration = timing.window
         windowFrames = Int(windowDuration * 48000)
         hopFrames = Int(timing.hop * 48000)
@@ -214,17 +218,27 @@ private final class SpotifyFilterEngine {
         lastOutputSchedule = nil
         let startupPrebufferBlocks = (mode == 0 || mode == 3) ? 1 : 2
         FilterDiagnostics.shared.write("start mode=\(modeName(mode)) window_seconds=\(windowDuration) hop_ms=\(hopFrames / 48) capture=CoreAudio_muted_process_tap_Spotify_and_Safari_WebKit_helpers output_device=\(outputDevice) prebuffer_blocks=\(startupPrebufferBlocks) audio_saved=false")
-        let preparingMessage = useHybrid ? "Preparando el modo HT híbrido…" :
-            (mode == 3 ? "Preparando el modo refinado…" : mode == 1 ? "Preparando el modo intermedio…" : "Preparando el modo fluido…")
+        let preparingMessage = useSixStems ? "Preparando las 6 pistas y comprobando velocidad…" :
+            (useHybrid ? "Preparando el modo HT híbrido…" :
+            (mode == 3 ? "Preparando el modo refinado…" : mode == 1 ? "Preparando el modo intermedio…" : "Preparando el modo fluido…"))
         callback(preparingMessage, false)
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
             do {
-                if useHybrid { try self.startWorker() }
-                let needsFastWorker = self.fastWorker?.isRunning != true
-                if needsFastWorker { try self.startFastWorker(seconds: windowDuration, refined: configuration.refine) }
-                if useHybrid { try self.waitForHTWorker() }
-                if needsFastWorker { try self.waitForFastWorker() }
+                if useSixStems {
+                    try self.startWorker(six: true)
+                    // Test throughput on generated signal before muting the source.
+                    // Slow or unavailable models do not affect other modes.
+                    try self.waitForHTWorker(six: true)
+                    try self.checkSixThroughput()
+                } else {
+                    if useHybrid { try self.startWorker() }
+                    let needsFastWorker = self.fastWorker?.isRunning != true
+                    if needsFastWorker { try self.startFastWorker(seconds: windowDuration, refined: configuration.refine) }
+                    if useHybrid { try self.waitForHTWorker() }
+                    if needsFastWorker { try self.waitForFastWorker() }
+                }
+                guard !self.shouldStop() else { throw BetaError.modelWorker("Inicio cancelado.") }
                 try self.startOutput(device: outputDevice)
                 if #available(macOS 15.0, *) {
                     let tap = SpotifyProcessCapture()
@@ -245,11 +259,14 @@ private final class SpotifyFilterEngine {
                 } else {
                     sources = "Filtrando Spotify. No veo procesos de audio de Safari/WebKit; Safari queda intacto y sin duplicarse."
                 }
-                let activeMessage = useHybrid ? "Modo HT activo. \(sources)" :
+                let activeMessage = useSixStems ? "6 pistas activas (experimental, mayor demora). \(sources)" :
+                    (useHybrid ? "Modo HT activo. \(sources)" :
                     (mode == 3 ? "Modo refinado activo. \(sources)" : mode == 1 ? "Modo intermedio activo. \(sources)" :
-                                 "Modo fluido activo. \(sources)")
+                                 "Modo fluido activo. \(sources)"))
                 self.callback(activeMessage, true)
-                if useHybrid { try self.processingLoop() } else { try self.processingFastLoop() }
+                if useSixStems { try self.processingSixLoop() }
+                else if useHybrid { try self.processingLoop() }
+                else { try self.processingFastLoop() }
             } catch {
                 let wasStopped = self.shouldStop()
                 self.stopResources()
@@ -279,21 +296,23 @@ private final class SpotifyFilterEngine {
         controlLock.lock(); defer { controlLock.unlock() }; return gains
     }
 
-    private func startWorker() throws {
+    private func startWorker(six: Bool = false) throws {
         guard let resources = Bundle.main.resourceURL else {
             throw BetaError.runtimeMissing("recursos de la aplicación")
         }
-        let model = resources.appendingPathComponent("models/htdemucs-42M-v1.0-F16.gguf")
+        let model = resources.appendingPathComponent(six
+            ? "models/htdemucs_6s-27M-v1.0-F16.gguf"
+            : "models/htdemucs-42M-v1.0-F16.gguf")
         let library = Bundle.main.bundleURL.appendingPathComponent("Contents/Frameworks/libstems.dylib")
         let executable = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/htdemucs_sample_worker")
         guard FileManager.default.isExecutableFile(atPath: executable.path),
               FileManager.default.fileExists(atPath: model.path),
               FileManager.default.fileExists(atPath: library.path) else {
-            throw BetaError.runtimeMissing("modelo HTDemucs o motor C++")
+            throw BetaError.runtimeMissing(six ? "modelo opcional HTDemucs de 6 pistas. Elegí otro modo." : "modelo HTDemucs o motor C++")
         }
         let process = Process()
         process.executableURL = executable
-        process.arguments = [model.path, library.path, "\(windowFrames)"]
+        process.arguments = [model.path, library.path, "\(windowFrames)"] + (six ? ["--six"] : [])
         let input = Pipe()
         let output = Pipe()
         process.standardInput = input
@@ -305,9 +324,15 @@ private final class SpotifyFilterEngine {
         workerOutput = output.fileHandleForReading
     }
 
-    private func waitForHTWorker() throws {
-        guard let workerOutput else { throw BetaError.modelWorker("No se abrió el canal del modelo.") }
+    private func waitForHTWorker(six: Bool = false) throws {
+        guard let workerOutput, let process = worker else { throw BetaError.modelWorker("No se abrió el canal del modelo.") }
         let loadStart = DispatchTime.now().uptimeNanoseconds
+        // The optional model must either start or fail before the source tap opens.
+        let loadTimeout: DispatchWorkItem? = six ? DispatchWorkItem { if process.isRunning { process.terminate() } } : nil
+        if let loadTimeout {
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 20, execute: loadTimeout)
+        }
+        defer { loadTimeout?.cancel() }
         var line = Data()
         while !shouldStop() {
             let byte = workerOutput.readData(ofLength: 1)
@@ -316,7 +341,7 @@ private final class SpotifyFilterEngine {
                 let text = String(data: line, encoding: .utf8) ?? ""
                 if text == "MODEL_READY" {
                     let ms = Int(Double(DispatchTime.now().uptimeNanoseconds - loadStart) / 1_000_000)
-                    FilterDiagnostics.shared.write("htdemucs_ready wait_ms=\(ms)")
+                    FilterDiagnostics.shared.write("htdemucs_ready load_ms=\(ms) stems=\(six ? 6 : 4)")
                     return
                 }
                 line.removeAll(keepingCapacity: true)
@@ -512,6 +537,78 @@ private final class SpotifyFilterEngine {
         return withUnsafeBytes(of: &count) { Data($0) }
     }
 
+    // Fixed-window six-stem request. The worker still provides the original
+    // vocal estimate for the guide, even when the voice fader is muted.
+    private func exchangeSix(_ input: [Float], gains: [Float], voice: Bool) throws -> ([Float], [Float]?) {
+        guard let worker, worker.isRunning, let workerInput, let workerOutput,
+              gains.count == 6, input.count == windowFrames * 2 else { throw BetaError.invalidPCM }
+        // A stuck or too-slow optional worker must not keep the source muted.
+        let timeout = DispatchWorkItem { if worker.isRunning { worker.terminate() } }
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 15, execute: timeout)
+        defer { timeout.cancel() }
+        let gainData = gains.map { $0.bitPattern.littleEndian }.withUnsafeBytes { Data($0) }
+        try workerInput.write(contentsOf: frameHeader(windowFrames, voice:voice))
+        try workerInput.write(contentsOf: gainData)
+        try workerInput.write(contentsOf: input.withUnsafeBytes { Data($0) })
+        guard let result = readExactly(workerOutput, count: windowFrames * 8) else { throw BetaError.invalidPCM }
+        let samples = result.withUnsafeBytes { Array($0.bindMemory(to:Float.self)) }
+        guard samples.count == windowFrames * 2, samples.allSatisfy(\.isFinite) else { throw BetaError.invalidPCM }
+        if !voice { return (samples, nil) }
+        guard let bytes = readExactly(workerOutput, count: windowFrames * 4) else { throw BetaError.invalidPCM }
+        let vocals = bytes.withUnsafeBytes { Array($0.bindMemory(to:Float.self)) }
+        guard vocals.count == windowFrames, vocals.allSatisfy(\.isFinite) else { throw BetaError.invalidPCM }
+        return (samples, vocals)
+    }
+
+    private func checkSixThroughput() throws {
+        var probe = [Float](repeating: 0, count: windowFrames * 2)
+        for frame in 0..<windowFrames {
+            let t = Double(frame) / 48000.0
+            probe[frame * 2] = Float(0.05 * sin(2 * Double.pi * 220 * t))
+            probe[frame * 2 + 1] = Float(0.05 * sin(2 * Double.pi * 330 * t))
+        }
+        let started = DispatchTime.now().uptimeNanoseconds
+        // A non-unity gain forces actual separation, not the unity fast path.
+        _ = try exchangeSix(probe, gains:[1, 1, 1, 1, 0, 1], voice:true)
+        let elapsed = Double(DispatchTime.now().uptimeNanoseconds - started) / 1_000_000_000
+        let rtf = elapsed / (Double(windowFrames) / 48000)
+        FilterDiagnostics.shared.write("htdemucs6_preflight rtf=\(String(format: "%.3f", rtf)) audio_saved=false")
+        guard rtf < 1 else {
+            throw BetaError.modelWorker("Esta Mac no alcanzó tiempo real con las 6 pistas. Elegí otro modo.")
+        }
+    }
+
+    private func processingSixLoop() throws {
+        guard let capture else { throw BetaError.aggregateUnavailable }
+        var slowBlocks = 0
+        while !shouldStop() {
+            while capture.availableFrames() < windowFrames && !shouldStop() {
+                Thread.sleep(forTimeInterval: 0.005)
+            }
+            if shouldStop() { break }
+            if capture.droppedFrames() > 0 {
+                throw BetaError.modelWorker("La captura de 6 pistas acumuló retraso. Elegí otro modo.")
+            }
+            let popped = window.withUnsafeMutableBufferPointer { buffer in
+                capture.pop(into: buffer.baseAddress!, frames: windowFrames)
+            }
+            guard popped == windowFrames else { throw BetaError.invalidPCM }
+            let started = DispatchTime.now().uptimeNanoseconds
+            let (samples, vocals) = try exchangeSix(window, gains:currentGains(), voice:guide.active)
+            if shouldStop() { break }
+            if let vocals { guide.submit(window, voice:vocals, at:guideFrame, count:windowFrames) }
+            guideFrame += windowFrames
+            try scheduleCycle(samples, [], minimumFrames:windowFrames * 2)
+            let elapsed = Double(DispatchTime.now().uptimeNanoseconds - started) / 1_000_000_000
+            let rtf = elapsed / (Double(windowFrames) / 48000)
+            FilterDiagnostics.shared.write("htdemucs6_block rtf=\(String(format: "%.3f", rtf)) queue_ms=\(capture.availableFrames() / 48) dropped_frames=\(capture.droppedFrames())")
+            slowBlocks = rtf >= 1 ? slowBlocks + 1 : 0
+            if slowBlocks >= 2 || capture.droppedFrames() > 0 || capture.availableFrames() > windowFrames * 2 {
+                throw BetaError.modelWorker("Las 6 pistas no sostienen tiempo real. El audio original se restauró; elegí otro modo.")
+            }
+        }
+    }
+
     private func processingFastLoop() throws {
         guard let capture, let fastWorkerInput, let fastWorkerOutput else { throw BetaError.aggregateUnavailable }
         var firstWindow = true
@@ -610,7 +707,7 @@ private final class SpotifyFilterEngine {
         }
     }
 
-    private func scheduleCycle(_ hqSamples: [Float], _ gapSamples: [Float]) throws {
+    private func scheduleCycle(_ hqSamples: [Float], _ gapSamples: [Float], minimumFrames: Int? = nil) throws {
         guard hqSamples.count == windowFrames * 2, gapSamples.count == gapFrames * 2 else {
             throw BetaError.invalidPCM
         }
@@ -625,7 +722,7 @@ private final class SpotifyFilterEngine {
             channels[0][frame] = samples[frame * 2]
             channels[1][frame] = samples[frame * 2 + 1]
         }
-        try queuePlayback(buffer, minimumFrames:cycleFrames)
+        try queuePlayback(buffer, minimumFrames:minimumFrames ?? cycleFrames)
     }
 
     private func scheduleOverlap(_ samples: [Float]) throws {
@@ -947,6 +1044,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     private var outputDevices: [OutputDevice] = []
     private var sliders: [NSSlider] = []
     private var hybridRow: NSStackView?
+    private var extraStemRows: [NSStackView] = []
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let menu = NSMenu()
@@ -1107,7 +1205,15 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         preparePicker(devicePicker, label: "Salida", target: #selector(outputChanged))
         modePicker.addItems(withTitles: separationModes.map(\.title))
         modePicker.selectItem(at: 3)
-        modePicker.toolTip = "Fluido: ventanas de 2 s, entrega cada 1 s. Intermedio: ventanas de 4 s, entrega cada 2 s."
+        modePicker.toolTip = "Fluido: ventanas de 2 s, entrega cada 1 s. Intermedio: ventanas de 4 s, entrega cada 2 s. HTDemucs 6 pistas es opcional y experimental; añade guitarra y piano, con mayor demora."
+        if let sixIndex = separationModes.firstIndex(where: { $0.usesSixStems }),
+           let item = modePicker.item(at:sixIndex),
+           let resources = Bundle.main.resourceURL,
+           !FileManager.default.fileExists(atPath:resources.appendingPathComponent("models/htdemucs_6s-27M-v1.0-F16.gguf").path) {
+            modePicker.menu?.autoenablesItems = false
+            item.isEnabled = false
+            item.title += " · modelo no incluido"
+        }
         preparePicker(modePicker, label: "Modo", target: #selector(modeChanged))
         span(setting("Salida", control: devicePicker), in: audio)
         span(setting("Modo", control: modePicker), in: audio)
@@ -1115,7 +1221,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let mixer = panel()
         mixer.addArrangedSubview(label("Mezcla de pistas", size: 15, weight: .semibold))
-        let names = ["Bajo", "Voz", "Otros", "Batería", "Mezcla híbrida"]
+        let names = ["Bajo", "Voz", "Otros", "Batería", "Mezcla híbrida", "Guitarra", "Piano"]
         for (index, name) in names.enumerated() {
             let caption = label(name, weight: .medium)
             caption.widthAnchor.constraint(equalToConstant: 97).isActive = true
@@ -1140,6 +1246,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
             gainReadouts.append(value)
             span(track, in: mixer)
             if index == 4 { hybridRow = track }
+            if index >= 5 { extraStemRows.append(track) }
         }
         modeChanged()
         span(mixer, in: root)
@@ -1236,9 +1343,22 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         if outputDevices.isEmpty { status.stringValue = "macOS no encontró una salida de audio disponible." }
     }
 
+    private var sixSelected: Bool {
+        let index = modePicker.indexOfSelectedItem
+        return separationModes.indices.contains(index) && separationModes[index].usesSixStems
+    }
+
+    private func selectedStemGains() -> [Float] {
+        var values = Array(sliders.prefix(4).map { Float($0.doubleValue) })
+        if sixSelected && sliders.count == 7 {
+            values.append(Float(sliders[5].doubleValue))
+            values.append(Float(sliders[6].doubleValue))
+        }
+        return values
+    }
+
     @objc private func gainChanged(_ sender: NSSlider) {
-        let values = Array(sliders.prefix(4).map { Float($0.doubleValue) })
-        engine.setGains(values)
+        engine.setGains(selectedStemGains())
         if sender.tag == 4 { engine.setBlend(Float(sender.doubleValue)) }
         if gainReadouts.indices.contains(sender.tag) {
             gainReadouts[sender.tag].stringValue = gainText(sender)
@@ -1256,6 +1376,14 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
             sliders[4].isEnabled = hasBlend
             hybridRow?.isHidden = !hasBlend
         }
+        for track in extraStemRows { track.isHidden = !sixSelected }
+        for slider in sliders.dropFirst(5) { slider.isEnabled = sixSelected }
+        let height: CGFloat = sixSelected ? 650 : 590
+        window.contentMinSize = NSSize(width:620, height:height)
+        if let content = window.contentView, content.frame.height < height {
+            window.setContentSize(NSSize(width:content.frame.width, height:height))
+        }
+        engine.setGains(selectedStemGains())
     }
 
     @objc private func toggleFilter() {
@@ -1275,7 +1403,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         sessionActive = true
         devicePicker.isEnabled = false
         startButton.isEnabled = false
-        engine.setGains(Array(sliders.prefix(4).map { Float($0.doubleValue) }))
+        engine.setGains(selectedStemGains())
         if sliders.count > 4 { engine.setBlend(Float(sliders[4].doubleValue)) }
         archived=false; follow=true
         activeGuideAnticipation = guideSwitch.state == .on ? guideAnticipation : 0

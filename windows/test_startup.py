@@ -51,7 +51,7 @@ class StartupTests(unittest.TestCase):
             def readiness():
                 self.assertEqual(events, expected)
                 session.cancelled.set()
-                return b"MODEL_READY\t0.1\n"
+                return b"MODEL_READY\n" if mode["id"] == app.SIX_MODE else b"MODEL_READY\t0.1\n"
 
             return SimpleNamespace(stdout=SimpleNamespace(readline=readiness))
 

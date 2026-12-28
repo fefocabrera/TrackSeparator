@@ -27,6 +27,8 @@ jobs:
           python -m pip install --index-url https://download.pytorch.org/whl/cpu torch==2.5.1 torchaudio==2.5.1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m pip install -r windows/requirements.txt
+      - name: Test optional six-stem mode dispatch and faders
+        run: python windows/test_six_mode.py
       - name: Fetch the shared model
         shell: pwsh
         run: |
