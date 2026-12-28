@@ -9,6 +9,23 @@ import java.util.HexFormat;
 final class BundledModel {
     private static final String NAME = "htdemucs-42M-v1.0-F16.gguf";
     private static final String HASH = "0531c009533f69d292f71263815d447ce23224062fbf6335db19d3577efb87c7";
+    private static final java.util.concurrent.atomic.AtomicBoolean PREPARING =
+            new java.util.concurrent.atomic.AtomicBoolean();
+
+    static void prepareInBackground(Context context) {
+        Context app = context.getApplicationContext();
+        if (new File(app.getFilesDir(), NAME).isFile() || !PREPARING.compareAndSet(false, true)) return;
+        new Thread(() -> {
+            try {
+                android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
+                prepare(app);
+            } catch (Exception error) {
+                android.util.Log.w("TrackSeparator", "No se pudo preparar el modelo de audio", error);
+            } finally {
+                PREPARING.set(false);
+            }
+        }, "htdemucs-prepare").start();
+    }
     static synchronized String prepare(Context context) throws Exception {
         File target = new File(context.getFilesDir(), NAME);
         if (target.length() == 105072000 && HASH.equals(digest(target))) return target.getAbsolutePath();

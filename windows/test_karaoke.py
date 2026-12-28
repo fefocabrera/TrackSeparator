@@ -6,6 +6,35 @@ from karaoke import Chart, PlaybackClock, RATE
 
 
 class KaraokeTests(unittest.TestCase):
+    def test_song_clock_can_start_midtrack_and_reset_without_moving_audio(self):
+        chart = Chart()
+        chart.append({"start": 0, "end": 4, "song_time": 83.2, "chords": [], "words": [[1, "uno"]]})
+        chart.append({"start": 4, "end": 8, "song_time": .2, "chords": [], "words": [[5, "dos"]]})
+        self.assertEqual(chart.row_timestamp(1), "01:24  ")
+        self.assertEqual(chart.row_timestamp(5), "00:01  ")
+        self.assertEqual([row.start for row in chart.rows()], [0, 4])
+
+    def test_guide_ahead_stops_at_an_analysis_gap(self):
+        chart = Chart()
+        for start, end in ((0, 2), (2, 4), (6, 8)):
+            chart.append({"start": start, "end": end, "words": [], "chords": []})
+        self.assertEqual(chart.ahead(1), 3)
+        self.assertEqual(chart.ahead(5), 0)
+        self.assertEqual(chart.ahead(6.5), 1.5)
+
+    def test_catalog_lines_get_separate_rows_at_their_own_times(self):
+        chart = Chart()
+        chart.append({"start": 0, "end": 4, "chords": [[1, "C"], [2.5, "G"]],
+                      "words": [[1, "Primera frase completa"], [2.5, "Segunda frase completa"]],
+                      "lyric_lines": True})
+        first, second = chart.rows()
+        self.assertEqual(first.words.strip(), "Primera frase completa")
+        self.assertEqual(second.words.strip(), "Segunda frase completa")
+        self.assertEqual(second.start, 2.5)
+        self.assertEqual(second.chords.split(), ["G"])
+        self.assertTrue(chart.covers(2.5))
+        self.assertFalse(chart.covers(4))
+
     def test_keeps_close_chords_and_next_row(self):
         chart = Chart()
         chart.append({"start": 0, "end": 4, "chords": [[1, "C"], [1.05, "G"]],

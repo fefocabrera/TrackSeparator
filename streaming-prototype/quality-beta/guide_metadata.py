@@ -16,7 +16,16 @@ from urllib.request import Request, urlopen
 from uuid import uuid4
 import wave
 
-from reference_lyrics import ReferenceLyrics
+from reference_lyrics import CatalogLyrics, ReferenceLyrics, normalize
+
+CATALOG_RESPONSE_LIMIT = 2 * 1024 * 1024
+
+
+def read_catalog_response(response):
+    payload = response.read(CATALOG_RESPONSE_LIMIT + 1)
+    if len(payload) > CATALOG_RESPONSE_LIMIT:
+        raise ValueError("La respuesta del catálogo supera el límite.")
+    return json.loads(payload)
 
 
 async def windows_track():
@@ -34,7 +43,18 @@ async def windows_track():
         return None
     info = await candidates[0].try_get_media_properties_async()
     if info and info.title.strip() and info.artist.strip():
-        return info.title.strip(), info.artist.strip()
+        timeline = candidates[0].get_timeline_properties()
+        duration = (timeline.end_time - timeline.start_time).total_seconds() if timeline else 0
+        clock = None
+        if timeline and duration > 0:
+            updated = timeline.last_updated_time
+            if updated.tzinfo is None:
+                updated = updated.replace(tzinfo=timezone.utc)
+            age = (datetime.now(timezone.utc) - updated).total_seconds()
+            position = (timeline.position - timeline.start_time).total_seconds()
+            if 0 <= age <= duration and 0 <= position <= duration:
+                clock = (monotonic() - age - position, duration)
+        return info.title.strip(), info.artist.strip(), info.album_title.strip(), duration, clock
     return None
 
 
@@ -47,14 +67,21 @@ def desktop_track():
 if application "Spotify" is running then
     tell application "Spotify"
         if player state is playing then
-            return (name of current track) & linefeed & (artist of current track)
+            return (name of current track) & linefeed & (artist of current track) & linefeed & (album of current track) & linefeed & ((duration of current track) as text) & linefeed & (player position as text)
         end if
     end tell
 end if
 '''], capture_output=True, text=True, timeout=5)
         lines = result.stdout.strip().splitlines()
-        if result.returncode == 0 and len(lines) == 2 and all(lines):
-            return tuple(lines)
+        if result.returncode == 0 and len(lines) == 5 and all(lines[:2]):
+            title, artist, album, duration, position = lines
+            try:
+                duration = float(duration.replace(",", ".")) / 1000
+                position = float(position.replace(",", "."))
+                clock = (monotonic() - position, duration) if 0 <= position <= duration else None
+                return title, artist, album, duration, clock
+            except ValueError:
+                return title, artist
     return None
 
 
@@ -95,12 +122,17 @@ def recognize_audd(samples, token):
 
 
 class MetadataLookup:
-    def __init__(self, endpoint):
+    def __init__(self, endpoint, on_track=None):
         parsed = urlsplit(endpoint)
         if parsed.scheme != "https" or not parsed.netloc or parsed.query or parsed.fragment:
             raise ValueError("El catálogo de letras debe usar una URL HTTPS sin parámetros.")
         self.endpoint = endpoint
+        self.on_track = on_track
         self.reference = None
+        self.reference_track = None
+        self.reference_has_duration = False
+        self.track = None
+        self.clock = None
         self.stop = Event()
         self.missing_track = False
         self.sample = None
@@ -117,11 +149,15 @@ class MetadataLookup:
 
     def run(self):
         previous = None
+        retry_at = 0
         recognition = None
         recognition_until = 0
         while not self.stop.is_set():
             try:
-                track = desktop_track()
+                metadata = desktop_track()
+                track = metadata[:2] if metadata else None
+                album, duration = metadata[2:4] if metadata and len(metadata) >= 4 else ("", 0)
+                self.clock = (track, *metadata[4]) if metadata and len(metadata) > 4 and metadata[4] else None
                 self.missing_track = track is None
                 if self.shazam:
                     flag = Path(self.shazam + ".needed")
@@ -148,35 +184,75 @@ class MetadataLookup:
                         recognition_until = monotonic() + 45
                 if track is None and monotonic() < recognition_until:
                     track = recognition
-                if track != previous:
+                key = (track, album, duration) if track else None
+                if track != self.track:
+                    self.track = track
+                    if self.on_track:
+                        self.on_track(track)
+                if key != previous:
                     self.reference = None
-                    if track:
+                    self.reference_has_duration = False
+                    previous = key
+                    retry_at = 0
+                if track and retry_at != float("inf") and monotonic() >= retry_at:
+                    retry_at = monotonic() + 12
+                    try:
                         lrclib = self.endpoint == "https://lrclib.net/api/search"
                         keys = ("track_name", "artist_name") if lrclib else ("title", "artist")
                         query = urlencode(dict(zip(keys, track)))
                         request = Request(f"{self.endpoint}?{query}", headers={
                             "User-Agent": "TrackSeparator (https://github.com/fefocabrera/TrackSeparator)"})
                         with urlopen(request, timeout=5) as response:
-                            body = json.loads(response.read(256 * 1024))
+                            body = read_catalog_response(response)
                         if lrclib:
-                            body = lrclib_record(body, *track)
+                            body = lrclib_record(body, *track, album=album, duration=duration)
                         exact = isinstance(body, dict) and all(
                                     str(value).casefold() == str(body.get(key, "")).casefold()
                                     for key, value in zip(("title", "artist"), track))
-                        if exact and isinstance(body.get("lrc"), str):
+                        if exact and body.get("candidates"):
+                            self.reference = CatalogLyrics(body["candidates"])
+                        elif exact and isinstance(body.get("lrc"), str):
                             self.reference = ReferenceLyrics(body["lrc"])
-                    previous = track
+                        if self.reference:
+                            self.reference_track = track
+                            self.reference_has_duration = body.get("duration_match", False)
+                        retry_at = float("inf")
+                    except (OSError, ValueError):
+                        pass  # The player still identified the song if the catalog is offline.
             except (OSError, ValueError, ImportError, RuntimeError, sqlite3.Error):
                 self.reference = None
+                self.track = None
+                self.clock = None
                 previous = None
-            self.stop.wait(8)
+            self.stop.wait(2)
 
 
-def lrclib_record(matches, title, artist):
+def lrclib_record(matches, title, artist, *, album="", duration=0):
     if not isinstance(matches, list):
         return {}
-    lyrics = {item["syncedLyrics"] for item in matches if isinstance(item, dict)
+    exact = [item for item in matches if isinstance(item, dict)
               and str(item.get("trackName", "")).casefold() == title.casefold()
               and str(item.get("artistName", "")).casefold() == artist.casefold()
-              and isinstance(item.get("syncedLyrics"), str) and item["syncedLyrics"].strip()}
-    return {"title": title, "artist": artist, "lrc": lyrics.pop()} if len(lyrics) == 1 else {}
+              and isinstance(item.get("syncedLyrics"), str) and item["syncedLyrics"].strip()]
+    if duration > 0:
+        timed = [item for item in exact if isinstance(item.get("duration"), (int, float))
+                 and abs(item["duration"] - duration) <= 2]
+        if timed:
+            exact = timed
+    else:
+        timed = []
+    if album:
+        album_matches = [item for item in exact
+                         if str(item.get("albumName", "")).strip().casefold() == album.casefold()]
+        if album_matches:
+            exact = album_matches
+    album_tokens = set(normalize(album))
+    exact.sort(key=lambda item: (
+        -len(album_tokens & set(normalize(str(item.get("albumName") or "")))),
+        abs(item["duration"] - duration) if isinstance(item.get("duration"), (float, int)) else float("inf")))
+    lyrics = list(dict.fromkeys(item["syncedLyrics"] for item in exact))
+    if len(lyrics) == 1:
+        return {"title": title, "artist": artist, "lrc": lyrics[0], "duration_match": bool(timed)}
+    if lyrics:
+        return {"title": title, "artist": artist, "candidates": lyrics[:12], "duration_match": bool(timed)}
+    return {}

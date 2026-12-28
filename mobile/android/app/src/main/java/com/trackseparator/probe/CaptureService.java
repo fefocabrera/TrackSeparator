@@ -19,6 +19,8 @@ public final class CaptureService extends Service {
     static volatile String route = "Sin salida activa";
     static volatile String chord = "—";
     static volatile String lyrics = "";
+    static volatile TimedLyrics.ContextLines lyricContext = TimedLyrics.ContextLines.EMPTY;
+    static volatile String songHeading = "";
     static volatile TimedLyrics localLyrics;
     static volatile double lyricOffset;
     static volatile boolean resetLyricClock;
@@ -137,10 +139,27 @@ public final class CaptureService extends Service {
                 }
                 TimedLyrics reference = localLyrics;
                 LyricCatalog.Clock clock = catalog == null ? null : catalog.clock;
-                if (transcription != null && reference == null && clock == null)
+                LyricCatalog.Song detected = catalog == null ? null : catalog.detected;
+                songHeading = detected == null ? "" : detected.title() + " — " + detected.artist();
+                if (clock != null && clock.song().equals(detected)) {
+                    int seconds = (int)Math.max(0, clock.seconds() +
+                            (SystemClock.elapsedRealtime() - clock.capturedAt()) * clock.speed() / 1000);
+                    songHeading += String.format(java.util.Locale.ROOT, "  ·  %02d:%02d", seconds / 60, seconds % 60);
+                }
+                if (transcription != null)
                     transcription.accept(samples, count);
-                lyrics = reference != null ? reference.at(captureFrames / 48000.0 + lyricOffset)
-                        : clock != null ? clock.current() : transcription == null ? "" : transcription.text;
+                long now = SystemClock.elapsedRealtime();
+                long heardAt = neural != null ? neural.heardCaptureTime : now;
+                double localPosition = captureFrames / 48000.0 + lyricOffset - (now - heardAt) / 1000.0;
+                if (clock != null && transcription != null)
+                    for (var phrase : transcription.phrases)
+                        clock.lyrics().observe(phrase.capturedAt(), clock.at(phrase.capturedAt()), phrase.text());
+                lyricContext = heardAt <= 0 ? TimedLyrics.ContextLines.EMPTY
+                        : reference != null ? reference.contextAt(localPosition)
+                        : clock != null ? clock.lyrics().contextAt(clock.at(heardAt))
+                        : TimedLyrics.ContextLines.EMPTY;
+                lyrics = reference != null || clock != null ? ""
+                        : transcription == null ? "" : transcription.text;
                 if (neuralMode && neural != null && !neural.closing() && count > 0) {
                     neural.accept(samples, count);
                 } else if (output != null && count > 0) {
@@ -173,7 +192,7 @@ public final class CaptureService extends Service {
         try {
             catalog = new LyricCatalog(this, endpoint);
             lookup = java.util.concurrent.Executors.newSingleThreadScheduledExecutor();
-            lookup.scheduleWithFixedDelay(catalog::update, 0, 5, java.util.concurrent.TimeUnit.SECONDS);
+            lookup.scheduleWithFixedDelay(catalog::update, 0, 2, java.util.concurrent.TimeUnit.SECONDS);
         } catch (IllegalArgumentException ignored) {}
     }
 
@@ -197,6 +216,8 @@ public final class CaptureService extends Service {
         if (lookup != null) lookup.shutdownNow();
         chord = "—";
         lyrics = "";
+        lyricContext = TimedLyrics.ContextLines.EMPTY;
+        songHeading = "";
         if (recorder != null) {
             try { recorder.stop(); } catch (IllegalStateException ignored) {}
             recorder.release();

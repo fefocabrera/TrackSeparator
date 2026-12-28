@@ -78,25 +78,53 @@ private struct Chart: Codable {
     var words: [Mark] = []
 
     var coverage: [[Double]] = []
+    var songs: [SongSpan]?
+    var lyricLineStarts: [Double]?
+
+    struct SongSpan: Codable {
+        let start: Double
+        let end: Double
+        let title: String
+        let songTime: Double?
+    }
+
+    func song(at seconds: Double) -> SongSpan? {
+        songs?.last(where: { $0.start <= seconds && seconds < $0.end })
+    }
+
+    func timeLabel(at seconds: Double) -> String {
+        if let song = song(at: seconds) {
+            guard let offset = song.songTime else { return "--:--" }
+            let time = Int(max(0, offset + seconds - song.start))
+            return String(format: "%02d:%02d", time / 60, time % 60)
+        }
+        let time = Int(max(0, seconds))
+        return String(format: "%02d:%02d", time / 60, time % 60)
+    }
 
     func render(at seconds: Double) -> (String, NSRange?) {
-        var rows = [Double: [Mark]]()
-        for word in words { rows[floor(word.time/4), default: []].append(word) }
-        for chord in chords { if rows[floor(chord.time/4)] == nil { rows[floor(chord.time/4)] = [] } }
+        var starts = Set(lyricLineStarts ?? [])
+        for mark in words + chords { starts.insert(floor(mark.time / 4) * 4) }
         for span in coverage where span.count == 2 && span[1] > span[0] {
-            for row in Int(span[0]/4)...Int(span[1].nextDown/4) where rows[Double(row)] == nil { rows[Double(row)] = [] }
+            for row in Int(span[0]/4)...Int(span[1].nextDown/4) { starts.insert(Double(row) * 4) }
+        }
+        let boundaries = starts.sorted()
+        var rows = [Double: [Mark]](), wordRow = 0
+        for word in words {
+            while wordRow + 1 < boundaries.count && boundaries[wordRow + 1] <= word.time { wordRow += 1 }
+            if wordRow < boundaries.count { rows[boundaries[wordRow], default: []].append(word) }
         }
         let playingAnalyzedAudio = coverage.contains { $0.count == 2 && $0[0] <= seconds && seconds < $0[1] }
         var text = "", focus: NSRange?
         var chordIndex = 0
-        for key in rows.keys.sorted() {
-            let start = key*4
-            let clock = String(format:"%02d:%02d  ", Int(start)/60, Int(start)%60)
+        for (row, start) in boundaries.enumerated() {
+            let end = row + 1 < boundaries.count ? boundaries[row + 1] : start + 4
+            let clock = timeLabel(at: start) + "  "
             var upper = clock, lower = String(repeating:" ", count:clock.count)
-            var cells = rows[key] ?? []
+            var cells = rows[start] ?? []
             while chordIndex < chords.count && chords[chordIndex].time < start { chordIndex += 1 }
             let before = chordIndex
-            while chordIndex < chords.count && chords[chordIndex].time < start+4 {
+            while chordIndex < chords.count && chords[chordIndex].time < end {
                 let chord = chords[chordIndex]
                 if !cells.contains(where:{ $0.time == chord.time }) { cells.append(Mark(time:chord.time,text:"")) }
                 chordIndex += 1
@@ -117,7 +145,7 @@ private struct Chart: Codable {
                 last = label
             }
             let row = upper+"\n"+lower+"\n\n"
-            if playingAnalyzedAudio && seconds >= start && seconds < start+4 {
+            if playingAnalyzedAudio && seconds >= start && seconds < end {
                 if let word=activeWord {
                     focus=NSRange(location:(text as NSString).length+(upper as NSString).length+1+word.location,length:word.length)
                 } else { focus=NSRange(location:(text as NSString).length,length:(upper as NSString).length) }
@@ -134,6 +162,7 @@ private final class GuideSession {
     let input = Pipe(), output = Pipe(), process = Process()
     var chart = Chart()
     var message = "Preparando letra y acordes…"
+    var detectedTitle = ""
     var revision = 0
     let url: URL
     private var shazam: GuideShazam?
@@ -145,6 +174,7 @@ private final class GuideSession {
         process.executableURL = runtime.python
         process.arguments = [resources.appendingPathComponent("guide_worker.py").path,language] + (extended ? ["extended"] : [])
         var env = runtime.environment
+        env["TRACKSEPARATOR_CAPTURE_CLOCK"] = "1"
         if catalog && env["TRACKSEPARATOR_LYRICS_URL"] == nil {
             env["TRACKSEPARATOR_LYRICS_URL"] = "https://lrclib.net/api/search"
         }
@@ -186,9 +216,18 @@ private final class GuideSession {
 
     private func apply(_ event:[String:Any]) {
         revision += 1
+        if event.keys.contains("detected_track") {
+            detectedTitle = (event["detected_track"] as? [String] ?? []).joined(separator: " — ")
+            return
+        }
         if let error=event["error"] as? String { message="Error de análisis: "+error; return }
         guard let start=event["start"] as? Double, let end=event["end"] as? Double else { return }
         guard end > start, start >= (chart.coverage.last?.last ?? 0) else { return }
+        if let track = event["track"] as? [String], track.count == 2 {
+            if chart.songs == nil { chart.songs = [] }
+            chart.songs?.append(Chart.SongSpan(start: start, end: end, title: track.joined(separator: " — "),
+                                               songTime: event["song_time"] as? Double))
+        }
         if let index=chart.coverage.indices.last, start <= chart.coverage[index][1] {
             chart.coverage[index][1]=max(end,chart.coverage[index][1])
         } else { chart.coverage.append([start,end]) }
@@ -198,14 +237,19 @@ private final class GuideSession {
                 return Mark(time:t,text:s)
             }
         }
-        chart.words += marks("words")
+        let incomingWords = marks("words")
+        chart.words += incomingWords
+        if event["lyric_lines"] as? Bool == true {
+            if chart.lyricLineStarts == nil { chart.lyricLineStarts = [] }
+            chart.lyricLineStarts?.append(contentsOf: incomingWords.map(\.time))
+        }
         for mark in marks("chords") where chart.chords.last?.text != mark.text { chart.chords.append(mark) }
-        message=""
+        message=event["source"] as? String ?? ""
         do { try JSONEncoder().encode(chart).write(to:url,options:.atomic) }
         catch { message="No se pudo guardar la guía: "+error.localizedDescription }
     }
 
-    func submit(_ pcm:[Float], _ voice:[Float], _ frame:Int, _ count:Int) {
+    func submit(_ pcm:[Float], _ voice:[Float], _ frame:Int, _ count:Int, _ captureEpoch:Double) {
         guard slots.wait(timeout:.now()) == .success else {
             DispatchQueue.main.async { self.message="Guía parcial: el análisis quedó atrás."; self.revision += 1 }
             return
@@ -216,6 +260,8 @@ private final class GuideSession {
             var start = UInt64(frame).littleEndian, size=UInt32(count).littleEndian
             var block=Data(bytes:&start,count:8)
             block.append(Data(bytes:&size,count:4))
+            var epoch = captureEpoch.bitPattern.littleEndian
+            block.append(Data(bytes:&epoch,count:8))
             var samples=[Float](repeating:0,count:count*2)
             for i in 0..<count { samples[2*i]=(pcm[2*i]+pcm[2*i+1])*0.5; samples[2*i+1]=voice[i] }
             self.shazam?.submit(samples, count: count)
@@ -229,6 +275,7 @@ private final class GuideSession {
 final class SongGuide {
     private let lock=NSLock()
     private var session:GuideSession?, previous:GuideSession?
+    private var captureEpoch: Double = 0
     private var notice=""
     var folder:URL { FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0].appendingPathComponent("TrackSeparator/Guías") }
     var active:Bool { lock.lock(); defer { lock.unlock() }; return session != nil }
@@ -246,8 +293,20 @@ final class SongGuide {
         }
     }
     func submit(_ pcm:[Float],voice:[Float],at frame:Int,count:Int) {
-        lock.lock(); let current=session; lock.unlock()
-        current?.submit(pcm,voice,frame,count)
+        lock.lock(); let current=session; let epoch=captureEpoch; lock.unlock()
+        current?.submit(pcm,voice,frame,count,epoch)
+    }
+    func markCaptureStart() {
+        lock.lock()
+        captureEpoch = Double(DispatchTime.now().uptimeNanoseconds) / 1_000_000_000
+        lock.unlock()
+    }
+    func heading(at seconds: Double) -> String {
+        guard let current = session ?? previous else { return "" }
+        if let song = current.chart.song(at: seconds) {
+            return song.title + "  ·  " + current.chart.timeLabel(at: seconds)
+        }
+        return current.detectedTitle
     }
     func display(_ seconds:Double)->(String,NSRange?) {
         guard let current=session ?? previous else { return (notice,nil) }

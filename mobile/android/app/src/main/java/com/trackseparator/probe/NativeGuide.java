@@ -11,16 +11,18 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Transcribes the captured mix on-device, outside the capture thread. */
 final class NativeGuide implements AutoCloseable {
+    record Phrase(long capturedAt, String text) {}
     private static final int WINDOW = 16000 * 6;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
-    private final AtomicBoolean busy = new AtomicBoolean(true);
+    private final AtomicBoolean busy = new AtomicBoolean();
     private final String language;
     private float[] buffer = new float[WINDOW];
     private int used, count, sum;
     private long model;
     private volatile boolean closed;
-    private volatile boolean ready;
+    private volatile boolean unavailable;
     volatile String text = "Cargando Whisper…";
+    volatile java.util.List<Phrase> phrases = java.util.List.of();
 
     NativeGuide(Context context, String language) {
         this.language = language;
@@ -38,18 +40,17 @@ final class NativeGuide implements AutoCloseable {
                     }
                 }
                 model = create(file.getAbsolutePath());
-                ready = model != 0;
-                text = ready ? "" : "No se pudo cargar Whisper.";
+                unavailable = model == 0;
+                text = unavailable ? "No se pudo cargar Whisper." : "";
             } catch (Exception | LinkageError error) {
+                unavailable = true;
                 text = "Whisper no está disponible en este dispositivo.";
-            } finally {
-                busy.set(false);
             }
         });
     }
 
     void accept(short[] stereo, int length) {
-        if (closed || !ready) return;
+        if (closed || unavailable) return;
         for (int i = 0; i + 1 < length; i += 2) {
             sum += stereo[i] + stereo[i + 1];
             if (++count != 3) continue;
@@ -60,16 +61,29 @@ final class NativeGuide implements AutoCloseable {
             if (!busy.compareAndSet(false, true)) continue;
             float[] captured = buffer;
             buffer = new float[WINDOW];
+            long capturedAt = android.os.SystemClock.elapsedRealtime()
+                    - (WINDOW * 1000L / 16000) - (length - i - 2) * 1000L / 96000;
             worker.execute(() -> {
                 try {
+                    if (closed || model == 0) return;
                     double power = 0;
                     for (float sample : captured) power += sample * sample;
                     if (power / captured.length < 0.00001) {
                         text = "";
+                        phrases = java.util.List.of();
                         return;
                     }
                     byte[] result = run(model, captured, language);
-                    text = result == null ? "" : new String(result, StandardCharsets.UTF_8).strip();
+                    var found = new java.util.ArrayList<Phrase>();
+                    if (result != null) {
+                        for (String line : new String(result, StandardCharsets.UTF_8).split("\\R")) {
+                            String[] parts = line.split("\t", 2);
+                            if (parts.length == 2 && !parts[1].isBlank())
+                                found.add(new Phrase(capturedAt + Long.parseLong(parts[0]), parts[1].strip()));
+                        }
+                    }
+                    phrases = java.util.List.copyOf(found);
+                    text = found.stream().map(Phrase::text).collect(java.util.stream.Collectors.joining(" "));
                 } finally {
                     busy.set(false);
                 }

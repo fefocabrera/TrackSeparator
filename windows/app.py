@@ -9,6 +9,7 @@ import struct
 import subprocess
 import sys
 from threading import Event, Lock, Thread
+from time import monotonic
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
@@ -44,6 +45,22 @@ def is_virtual(device):
     return "vb-audio" in name or "cable input" in name or "cable output" in name
 
 
+def enqueue_playback(queue, audio, cancelled, is_active):
+    deadline = monotonic() + len(audio) / RATE + 2
+    while not cancelled.is_set():
+        if not is_active():
+            raise RuntimeError("La salida de audio se desconectó.")
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            raise RuntimeError("La salida de audio dejó de consumir los bloques a tiempo.")
+        try:
+            queue.put(audio, timeout=min(.1, remaining))
+            return True
+        except Full:
+            continue
+    return False
+
+
 class Session:
     def __init__(self, source, destination, delay, report, mode, guide_language=None, reference=None,
                  catalog=False):
@@ -53,7 +70,7 @@ class Session:
         if self.extended and not mode.get("gap") and mode["hop"] == 1:
             mode = {**mode, "window": 4, "hop": 2}
         block_seconds = mode["window"] + mode["gap"] if mode.get("gap") else mode["hop"]
-        self.delay = max(1, int(np.ceil(max(delay, 4 if guide_language else 0) / block_seconds)))
+        self.delay = max(1, int(np.ceil(max(delay, 8 if guide_language else 0) / block_seconds)))
         self.mode = mode
         self.report = report
         self.cancelled = Event()
@@ -115,14 +132,6 @@ class Session:
                                             stdout=subprocess.PIPE, env=env,
                                             creationflags=startup)
         worker = self.process
-        while not self.cancelled.is_set():
-            line = worker.stdout.readline()
-            if not line:
-                raise RuntimeError("El separador se cerró durante la carga. Revisá la ventana de inicio.")
-            if line.startswith(b"MODEL_READY\t"):
-                break
-        if self.cancelled.is_set():
-            return
         if gap_frames:
             executable = HT_RUNTIME / "htdemucs_sample_worker.exe"
             library = HT_RUNTIME / "stems.dll"
@@ -135,26 +144,30 @@ class Session:
                 self.ht_process = subprocess.Popen(
                     [str(executable), str(model), str(library), str(window_frames)],
                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, creationflags=startup)
-            if self.ht_process.stdout.readline().strip() != b"MODEL_READY":
-                raise RuntimeError("No se pudo cargar HTDemucs.")
 
-        incoming = Queue(maxsize=320 if gap_frames else 48)
+        # Capture while the workers load, within the same bounded queue.
+        incoming = Queue(maxsize=320)
         outgoing = Queue(maxsize=self.delay + 5)
         errors = Queue()
         playback_ready = Event()
+        capture_caught_up = Event()
         running = False
         out_block = np.empty((0, CHANNELS), dtype=np.float32)
         out_index = 0
+        capture_epoch = None
 
         def capture(indata, frames, timing, status):
+            nonlocal capture_epoch
             if self.cancelled.is_set():
                 raise sd.CallbackStop
+            if capture_epoch is None:
+                capture_epoch = monotonic() - max(0, timing.currentTime - timing.inputBufferAdcTime)
             try:
-                if status.input_overflow:
+                if capture_caught_up.is_set() and not gap_frames and incoming.qsize() >= 80:
                     raise Full
                 incoming.put_nowait(indata.copy())
             except Full:
-                errors.put("La captura se atrasó. Reiniciá el filtro o cerrá aplicaciones exigentes.")
+                errors.put("El procesamiento no alcanzó el ritmo del audio. Probá el modo Fluido o desactivá la guía.")
                 raise sd.CallbackAbort
 
         def playback(outdata, frames, timing, status):
@@ -220,11 +233,13 @@ class Session:
 
             def separate_and_analyze(audio, gains, submit_frames):
                 nonlocal guide_frame
-                if guide is None or guide.cancelled.is_set():
+                frame = guide_frame
+                guide_frame += submit_frames
+                if (guide is None or guide.cancelled.is_set() or
+                        (playback_ready.is_set() and incoming.qsize() > (100 if gap_frames else 20))):
                     return separate(worker, audio, gains)
                 mix, voice = separate(worker, audio, gains, include_voice=True)
-                guide.submit(guide_frame, audio[:submit_frames], voice[:submit_frames])
-                guide_frame += submit_frames
+                guide.submit(frame, audio[:submit_frames], voice[:submit_frames], capture_epoch)
                 return mix
 
             parallel = stack.enter_context(ThreadPoolExecutor(max_workers=1)) if gap_frames else None
@@ -234,6 +249,16 @@ class Session:
             playback_stream = stack.enter_context(sd.OutputStream(
                 device=self.destination, samplerate=RATE, channels=CHANNELS,
                 dtype="float32", callback=playback, extra_settings=settings))
+            while not self.cancelled.is_set():
+                line = worker.stdout.readline()
+                if not line:
+                    raise RuntimeError("El separador se cerró durante la carga. Revisá la ventana de inicio.")
+                if line.startswith(b"MODEL_READY\t"):
+                    break
+            if self.cancelled.is_set():
+                return
+            if gap_frames and self.ht_process.stdout.readline().strip() != b"MODEL_READY":
+                raise RuntimeError("No se pudo cargar HTDemucs.")
             self.report("status", "Capturando cable virtual. Preparando el audio…")
             window = np.empty((cycle_frames, CHANNELS), dtype=np.float32)
             tail = None
@@ -243,6 +268,8 @@ class Session:
             correlation = None
             hq = None
             while not self.cancelled.is_set():
+                if playback_ready.is_set() and incoming.qsize() < 80:
+                    capture_caught_up.set()
                 if not errors.empty():
                     raise RuntimeError(errors.get_nowait())
                 if not capture_stream.active or not playback_stream.active:
@@ -294,10 +321,9 @@ class Session:
                     tail = result[hop_frames:]
                     window[:hop_frames] = window[hop_frames:]
                     filled = hop_frames
-                try:
-                    outgoing.put_nowait(np.clip(output, -1, 1))
-                except Full:
-                    raise RuntimeError("La salida de audio dejó de consumir los bloques a tiempo.")
+                if not enqueue_playback(outgoing, np.clip(output, -1, 1), self.cancelled,
+                                        lambda: playback_stream.active):
+                    return
                 if not playback_ready.is_set() and outgoing.qsize() >= self.delay:
                     playback_ready.set()
                     self.report("status", "Filtro activo. Ajustá los instrumentos durante la reproducción.")
@@ -387,7 +413,7 @@ class App:
         audio.columnconfigure(1, weight=1)
         self.source = ttk.Combobox(audio, state="readonly", width=28)
         self.destination = ttk.Combobox(audio, state="readonly", width=28)
-        self.delay = ttk.Combobox(audio, state="readonly", values=("0 s", "1 s", "2 s", "3 s", "4 s", "10 s"))
+        self.delay = ttk.Combobox(audio, state="readonly", values=("0 s", "1 s", "2 s", "3 s", "4 s", "8 s", "10 s"))
         self.mode = ttk.Combobox(audio, state="readonly", values=[mode["title"] for mode in MODES])
         self.controls = (self.source, self.destination, self.mode, self.delay)
         for row, (title, control) in enumerate(zip(("Cable virtual", "Salida física", "Modo", "Búfer inicial"),
@@ -429,20 +455,23 @@ class App:
         guide.grid(row=3, sticky="nsew")
         guide.columnconfigure(0, weight=1)
         guide.rowconfigure(1, weight=1)
+        self.guide_requested = True
+        self.guide_toggle = ttk.Button(guide, command=self.toggle_guide)
+        self.guide_toggle.grid(row=0, column=0, sticky="w", padx=(0, 6))
         self.guide_language = ttk.Combobox(
-            guide, state="readonly", values=("Desactivada", "Español", "English"), width=14)
-        self.guide_language.grid(row=0, column=2, sticky="e", pady=(0, 4))
+            guide, state="readonly", values=("Automático", "Español", "English"), width=11)
+        self.guide_language.grid(row=0, column=3, sticky="e", pady=(0, 4))
         self.guide_language.current(0)
-        self.catalog = tk.BooleanVar()
+        self.catalog = tk.BooleanVar(value=True)
         self.catalog_button = ttk.Checkbutton(guide, text="Consultar catálogo", variable=self.catalog)
-        self.catalog_button.grid(row=0, column=0, sticky="w")
-        self.guide_language.bind("<<ComboboxSelected>>", self.update_guide_controls)
+        self.catalog_button.grid(row=0, column=1, sticky="w")
         self.reference_path = None
         self.reference_button = ttk.Button(guide, text="Elegir letra LRC", command=self.select_reference)
-        self.reference_button.grid(row=0, column=1, sticky="e", padx=(0, 6))
-        self.controls += (self.guide_language,)
+        self.reference_button.grid(row=0, column=2, sticky="e", padx=(0, 6))
         self.guide_view = KaraokeView(guide)
-        self.guide_view.grid(row=1, column=0, columnspan=3, sticky="nsew")
+        self.guide_view.grid(row=1, column=0, columnspan=4, sticky="nsew")
+        self.update_guide_controls()
+        self.guide_view.status.set("Guía activa. Iniciá el filtro para analizar letra y acordes.")
 
         self.status = tk.StringVar()
         for row, variable in enumerate((self.status, self.routing_status), start=4):
@@ -602,8 +631,21 @@ class App:
                 widget.grid_remove()
 
     def update_guide_controls(self, _=None):
-        state = "disabled" if self.session or self.guide_language.current() != 0 else "readonly"
-        self.delay.configure(state=state)
+        stopped = self.session is None
+        self.guide_toggle.configure(
+            text="Desactivar guía" if self.guide_requested else "Activar guía",
+            state="normal" if stopped else "disabled")
+        options = stopped and self.guide_requested
+        self.guide_language.configure(state="readonly" if options else "disabled")
+        self.reference_button.configure(state="normal" if options else "disabled")
+        self.catalog_button.configure(state="normal" if options else "disabled")
+        self.delay.configure(state="readonly" if stopped else "disabled")
+
+    def toggle_guide(self):
+        self.guide_requested = not self.guide_requested
+        self.update_guide_controls()
+        self.guide_view.status.set("Guía activa. Iniciá el filtro para analizar letra y acordes."
+                                   if self.guide_requested else "Guía desactivada.")
 
     def toggle(self):
         if self.session:
@@ -612,7 +654,7 @@ class App:
             self.session.stop()
             return
         self.stop_direct()
-        language = (None, "es", "en")[self.guide_language.current()]
+        language = ("auto", "es", "en")[self.guide_language.current()] if self.guide_requested else None
         self.guide_enabled = bool(language)
         if language:
             self.guide_view.begin()
@@ -625,8 +667,7 @@ class App:
         for control in (*self.controls, self.refresh_button, self.direct_button):
             control.configure(state="disabled")
         self.toggle_button.configure(text="Detener")
-        self.reference_button.configure(state="disabled")
-        self.catalog_button.configure(state="disabled")
+        self.update_guide_controls()
         Thread(target=self.session.run, daemon=True).start()
 
     def select_reference(self):
@@ -642,6 +683,11 @@ class App:
     def poll(self):
         while not self.messages.empty():
             message, value = self.messages.get_nowait()
+            if message == "guide_track_detected":
+                self.guide_view.detected_track = value
+                if not self.guide_view.chart.segments and not self.guide_view.archived:
+                    self.guide_view.show_track({"track": value})
+                continue
             if message == "guide":
                 self.guide_view.append(value)
                 continue

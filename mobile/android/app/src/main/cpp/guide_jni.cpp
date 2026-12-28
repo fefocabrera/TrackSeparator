@@ -38,8 +38,11 @@ Java_com_trackseparator_probe_NativeGuide_run(JNIEnv *env, jclass, jlong handle,
     if (status != 0) return nullptr;
     std::string text;
     for (int i = 0; i < whisper_full_n_segments(context); ++i) {
-        if (whisper_full_get_segment_no_speech_prob(context, i) <= 0.60f)
-            text += whisper_full_get_segment_text(context, i);
+        if (whisper_full_get_segment_no_speech_prob(context, i) <= 0.60f) {
+            std::string line = whisper_full_get_segment_text(context, i);
+            for (auto &character : line) if (character == '\n' || character == '\r') character = ' ';
+            text += std::to_string(whisper_full_get_segment_t0(context, i) * 10) + "\t" + line + "\n";
+        }
     }
     auto result = env->NewByteArray(static_cast<jsize>(text.size()));
     if (result && !text.empty())

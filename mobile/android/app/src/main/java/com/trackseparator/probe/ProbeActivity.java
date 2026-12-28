@@ -29,6 +29,8 @@ public final class ProbeActivity extends Activity {
     private NeuralPreview neural;
     private TextView chord;
     private TextView lyrics;
+    private TextView previousLyric, nextLyric, followingLyric;
+    private TextView songHeading;
     private Button start;
     private static final int OPEN_LRC = 3;
     private final Runnable refresh = new Runnable() {
@@ -38,7 +40,12 @@ public final class ProbeActivity extends Activity {
             neuralInfo.setText(CaptureService.neuralStatus + "\n" + CaptureService.neuralDelay);
             if (useNeural.isChecked() != CaptureService.neuralEnabled) useNeural.setChecked(CaptureService.neuralEnabled);
             chord.setText("Acorde estimado  " + CaptureService.chord);
-            lyrics.setText(CaptureService.lyrics);
+            TimedLyrics.ContextLines context = CaptureService.lyricContext;
+            showLyric(previousLyric, context.previous());
+            showLyric(lyrics, context.current().isEmpty() ? CaptureService.lyrics : context.current());
+            showLyric(nextLyric, context.next());
+            showLyric(followingLyric, context.following());
+            songHeading.setText(CaptureService.songHeading);
             start.setEnabled(!CaptureService.running && !neural.busy());
             handler.postDelayed(this, 250);
         }
@@ -67,7 +74,12 @@ public final class ProbeActivity extends Activity {
         status = label(layout, CaptureService.status, 20, 0xffe3a171);
         status.setAccessibilityLiveRegion(android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE);
         chord = label(layout, "Acorde estimado  —", 20, Color.WHITE);
+        songHeading = label(layout, "", 14, 0xffe3a171);
+        previousLyric = label(layout, "", 15, 0xffa99d97);
         lyrics = label(layout, "", 18, Color.WHITE);
+        lyrics.setTypeface(null, android.graphics.Typeface.BOLD);
+        nextLyric = label(layout, "", 15, 0xffd6cbc6);
+        followingLyric = label(layout, "", 15, 0xffd6cbc6);
         Switch monitor = new Switch(this);
         monitor.setText("Escuchar mezcla de prueba");
         monitor.setChecked(CaptureService.monitor);
@@ -79,7 +91,10 @@ public final class ProbeActivity extends Activity {
         useNeural.setText("HTDemucs en vivo (experimental; puede haber cortes)");
         useNeural.setEnabled(NeuralEngine.AVAILABLE);
         useNeural.setChecked(CaptureService.neuralEnabled);
-        useNeural.setOnCheckedChangeListener((v, checked) -> CaptureService.neuralEnabled = checked);
+        useNeural.setOnCheckedChangeListener((v, checked) -> {
+            CaptureService.neuralEnabled = checked;
+            if (checked && NeuralEngine.AVAILABLE) BundledModel.prepareInBackground(this);
+        });
         layout.addView(useNeural);
         Spinner windows = new Spinner(this);
         windows.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, new String[]{"Ventana 2 s", "Ventana 4 s", "Ventana 6 s"}));
@@ -236,6 +251,11 @@ public final class ProbeActivity extends Activity {
                 }
             }
         });
+    }
+
+    private void showLyric(TextView view, String text) {
+        view.setText(text);
+        view.setVisibility(text.isEmpty() ? android.view.View.GONE : android.view.View.VISIBLE);
     }
 
     private TextView label(LinearLayout layout, String text, int sp, int color) {

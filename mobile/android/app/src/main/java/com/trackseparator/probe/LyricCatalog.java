@@ -15,10 +15,14 @@ import org.json.JSONObject;
 import org.json.JSONArray;
 
 final class LyricCatalog {
-    record Song(String title, String artist) {}
+    private static final int CATALOG_RESPONSE_LIMIT = 2 * 1024 * 1024;
+    record Song(String title, String artist, String album, double duration) {}
     record Clock(Song song, double seconds, float speed, long capturedAt, TimedLyrics lyrics) {
-        String current() {
-            return lyrics.at(seconds + (SystemClock.elapsedRealtime() - capturedAt) * speed / 1000);
+        double at(long elapsed) {
+            return seconds + (elapsed - capturedAt) * speed / 1000;
+        }
+        String current(long elapsed) {
+            return lyrics.at(at(elapsed));
         }
     }
     private final Context context;
@@ -26,6 +30,7 @@ final class LyricCatalog {
     private Song previous;
     private TimedLyrics lyrics;
     volatile Clock clock;
+    volatile Song detected;
 
     LyricCatalog(Context context, String endpoint) {
         this.context = context;
@@ -36,6 +41,7 @@ final class LyricCatalog {
     }
 
     void update() {
+        detected = null;
         try {
             var manager = context.getSystemService(MediaSessionManager.class);
             var sessions = manager.getActiveSessions(new ComponentName(context, MediaAccess.class));
@@ -53,7 +59,10 @@ final class LyricCatalog {
             String artist = metadata.getString(MediaMetadata.METADATA_KEY_ARTIST);
             if (title == null || artist == null || title.isBlank() || artist.isBlank() ||
                     state == null || state.getPosition() < 0) { clock = null; return; }
-            Song song = new Song(title.strip(), artist.strip());
+            String album = metadata.getString(MediaMetadata.METADATA_KEY_ALBUM);
+            Song song = new Song(title.strip(), artist.strip(), album == null ? "" : album.strip(),
+                    metadata.getLong(MediaMetadata.METADATA_KEY_DURATION) / 1000.0);
+            detected = song;
             if (!song.equals(previous)) {
                 clock = null;
                 lyrics = fetch(song);
@@ -80,20 +89,32 @@ final class LyricCatalog {
         connection.setRequestProperty("User-Agent",
                 "TrackSeparator (https://github.com/fefocabrera/TrackSeparator)");
         try (var body = connection.getInputStream()) {
-            var data = new String(body.readNBytes(256 * 1024), StandardCharsets.UTF_8);
+            byte[] payload = body.readNBytes(CATALOG_RESPONSE_LIMIT + 1);
+            if (payload.length > CATALOG_RESPONSE_LIMIT) return null;
+            var data = new String(payload, StandardCharsets.UTF_8);
             if (lrclib) {
                 var rows = new JSONArray(data);
                 String candidate = "";
+                int best = -1;
+                boolean ambiguous = false;
                 for (int i = 0; i < rows.length(); i++) {
                     var row = rows.optJSONObject(i);
                     if (row == null || !song.title().equalsIgnoreCase(row.optString("trackName")) ||
                             !song.artist().equalsIgnoreCase(row.optString("artistName"))) continue;
                     String entry = row.optString("syncedLyrics", "");
                     if (entry.isBlank()) continue;
-                    if (!candidate.isEmpty() && !candidate.equals(entry)) return null;
-                    candidate = entry;
+                    boolean timed = song.duration() > 0 && Math.abs(row.optDouble("duration", -100) - song.duration()) <= 2;
+                    boolean albumMatch = !song.album().isBlank() && song.album().equalsIgnoreCase(row.optString("albumName"));
+                    int rank = (timed ? 2 : 0) + (albumMatch ? 1 : 0);
+                    if (rank > best) {
+                        best = rank;
+                        candidate = entry;
+                        ambiguous = false;
+                    } else if (rank == best && !candidate.equals(entry)) {
+                        ambiguous = true;
+                    }
                 }
-                return candidate.isBlank() ? null : new TimedLyrics(candidate);
+                return candidate.isBlank() || (ambiguous && best < 2) ? null : new TimedLyrics(candidate);
             }
             var json = new JSONObject(data);
             if (!song.title().equalsIgnoreCase(json.optString("title")) ||

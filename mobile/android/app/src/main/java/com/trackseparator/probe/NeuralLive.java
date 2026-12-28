@@ -15,6 +15,7 @@ final class NeuralLive implements AutoCloseable {
     volatile boolean failed;
     private volatile boolean processing;
     private volatile boolean playing;
+    volatile long heardCaptureTime;
     private volatile double rtf;
     private final java.util.concurrent.atomic.AtomicLong outputDrops = new java.util.concurrent.atomic.AtomicLong();
     private final int seconds;
@@ -46,7 +47,8 @@ final class NeuralLive implements AutoCloseable {
                 float[] stems = NeuralEngine.run(handle, window.pcm());
                 rtf = (SystemClock.elapsedRealtime() - start) / (seconds * 1000.0);
                 processing = false;
-                if (!stopped && !output.offer(new Result(stems, window.firstMs()))) outputDrops.incrementAndGet();
+                if (!stopped && !output.offer(new Result(stems, window.firstMs()),
+                        seconds * 1000L, java.util.concurrent.TimeUnit.MILLISECONDS)) outputDrops.incrementAndGet();
                 report();
             }
         } catch (InterruptedException ignored) {
@@ -68,12 +70,14 @@ final class NeuralLive implements AutoCloseable {
         AudioTrack track = null;
         try {
             track = CaptureService.createOutput();
+            long submittedFrames = 0;
             while (!stopped) {
                 Result result = output.take();
                 if (stopped) break;
                 playing = true;
                 CaptureService.neuralDelay = "Retraso al iniciar ventana: " + (SystemClock.elapsedRealtime() - result.firstMs) + " ms";
                 int length = result.stems.length / 4;
+                long windowOutputStart = submittedFrames;
                 short[] pcm = new short[4096];
                 track.play();
                 for (int offset = 0; !stopped && offset < length;) {
@@ -87,6 +91,12 @@ final class NeuralLive implements AutoCloseable {
                     int written = track.write(pcm, 0, count, AudioTrack.WRITE_BLOCKING);
                     if (written <= 0) throw new IllegalStateException("Salida no disponible");
                     offset += written;
+                    submittedFrames += written / 2;
+                    long played = Integer.toUnsignedLong(track.getPlaybackHeadPosition());
+                    if (played >= windowOutputStart) {
+                        long withinWindow = Math.min(offset / 2L, played - windowOutputStart);
+                        heardCaptureTime = result.firstMs() + withinWindow * 1000 / 48000;
+                    }
                     AudioDeviceInfo device = track.getRoutedDevice();
                     CaptureService.route = device == null ? "Salida aún no informada" : "Escucha neuronal: " + device.getProductName();
                 }

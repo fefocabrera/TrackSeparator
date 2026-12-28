@@ -23,6 +23,8 @@ jobs:
           architecture: x64
       - name: Test chart timing and layout
         run: python windows/test_karaoke.py
+      - name: Test lyric alignment and recognition quota
+        run: python streaming-prototype/quality-beta/test_guide_quality.py
       - name: Build package from verified Windows runtime
         shell: pwsh
         env:

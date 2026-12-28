@@ -20,6 +20,7 @@ class LiveGuide:
         self.finishing = Event()
         flags = subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS
         env = dict(os.environ, OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1", MKL_NUM_THREADS="1")
+        env["TRACKSEPARATOR_CAPTURE_CLOCK"] = "1"
         if reference:
             env["TRACKSEPARATOR_REFERENCE_LRC"] = str(reference)
         if catalog:
@@ -35,12 +36,12 @@ class LiveGuide:
         self.writer.start()
         self.reader.start()
 
-    def submit(self, frame, mix, voice):
+    def submit(self, frame, mix, voice, capture_epoch=None):
         if self.cancelled.is_set():
             return
         audio = np.column_stack((mix.mean(axis=1), voice)).astype("<f4", copy=False)
         try:
-            self.pending.put_nowait((frame, audio))
+            self.pending.put_nowait((frame, audio, capture_epoch))
         except Full:
             # Drop analysis when it falls behind, keeping separation and playback running.
             pass
@@ -49,12 +50,12 @@ class LiveGuide:
         try:
             while not self.cancelled.is_set():
                 try:
-                    frame, audio = self.pending.get(timeout=.2)
+                    frame, audio, capture_epoch = self.pending.get(timeout=.2)
                 except Empty:
                     if self.finishing.is_set():
                         break
                     continue
-                self.process.stdin.write(struct.pack("<QI", frame, len(audio)))
+                self.process.stdin.write(struct.pack("<QId", frame, len(audio), capture_epoch or 0))
                 self.process.stdin.write(audio.tobytes())
                 self.process.stdin.flush()
         except OSError:
@@ -67,6 +68,9 @@ class LiveGuide:
             try:
                 result = json.loads(line)
             except ValueError:
+                continue
+            if "detected_track" in result:
+                self.report("guide_track_detected", result["detected_track"])
                 continue
             if "error" in result:
                 self.report("guide_error", result["error"])

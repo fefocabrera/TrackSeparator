@@ -221,11 +221,15 @@ private final class SpotifyFilterEngine {
             guard let self else { return }
             do {
                 if useHybrid { try self.startWorker() }
-                if self.fastWorker?.isRunning != true { try self.startFastWorker(seconds: windowDuration, refined: configuration.refine) }
+                let needsFastWorker = self.fastWorker?.isRunning != true
+                if needsFastWorker { try self.startFastWorker(seconds: windowDuration, refined: configuration.refine) }
+                if useHybrid { try self.waitForHTWorker() }
+                if needsFastWorker { try self.waitForFastWorker() }
                 try self.startOutput(device: outputDevice)
                 if #available(macOS 15.0, *) {
                     let tap = SpotifyProcessCapture()
                     try tap.start()
+                    self.guide.markCaptureStart()
                     self.capture = tap
                     let includedProcesses = tap.includedProcesses()
                     FilterDiagnostics.shared.write("tap_started included_processes=\(includedProcesses) excluded=all_other_processes mute=CATapMuted sample_rate=48000 channels=2")
@@ -299,6 +303,9 @@ private final class SpotifyFilterEngine {
         worker = process
         workerInput = input.fileHandleForWriting
         workerOutput = output.fileHandleForReading
+    }
+
+    private func waitForHTWorker() throws {
         guard let workerOutput else { throw BetaError.modelWorker("No se abrió el canal del modelo.") }
         let loadStart = DispatchTime.now().uptimeNanoseconds
         var line = Data()
@@ -309,7 +316,7 @@ private final class SpotifyFilterEngine {
                 let text = String(data: line, encoding: .utf8) ?? ""
                 if text == "MODEL_READY" {
                     let ms = Int(Double(DispatchTime.now().uptimeNanoseconds - loadStart) / 1_000_000)
-                    FilterDiagnostics.shared.write("htdemucs_ready load_ms=\(ms)")
+                    FilterDiagnostics.shared.write("htdemucs_ready wait_ms=\(ms)")
                     return
                 }
                 line.removeAll(keepingCapacity: true)
@@ -352,6 +359,9 @@ private final class SpotifyFilterEngine {
         fastWorker = process
         fastWorkerInput = input.fileHandleForWriting
         fastWorkerOutput = output.fileHandleForReading
+    }
+
+    private func waitForFastWorker() throws {
         guard let fastWorkerOutput else { throw BetaError.modelWorker("No se abrió el canal XUMX-SliCQ.") }
         let loadStart = DispatchTime.now().uptimeNanoseconds
         var line = Data()
@@ -362,7 +372,7 @@ private final class SpotifyFilterEngine {
                 let text = String(data: line, encoding: .utf8) ?? ""
                 if text.hasPrefix("MODEL_READY\t") {
                     let ms = Int(Double(DispatchTime.now().uptimeNanoseconds - loadStart) / 1_000_000)
-                    FilterDiagnostics.shared.write("xumx_ready load_ms=\(ms) details=\(text.replacingOccurrences(of: "\t", with: " "))")
+                    FilterDiagnostics.shared.write("xumx_ready wait_ms=\(ms) details=\(text.replacingOccurrences(of: "\t", with: " "))")
                     return
                 }
                 line.removeAll(keepingCapacity: true)
@@ -574,8 +584,19 @@ private final class SpotifyFilterEngine {
         return data.count == count ? data : nil
     }
 
-    private func queuePlayback(_ buffer: AVAudioPCMBuffer, minimumFrames: Int) {
+    private func queuePlayback(_ buffer: AVAudioPCMBuffer, minimumFrames: Int) throws {
         guard let player else { return }
+        let limit = minimumFrames + max(Int(buffer.frameLength), 5 * 48000)
+        let waitLimit = ProcessInfo.processInfo.systemUptime + max(2, guideLead + 2)
+        while playbackScheduled &&
+                queuedOutputFrames - Int(max(0, playbackSeconds()) * 48000) >= limit {
+            if shouldStop() { return }
+            if ProcessInfo.processInfo.systemUptime >= waitLimit {
+                throw BetaError.modelWorker("La salida dejó de reproducir los bloques del filtro.")
+            }
+            Thread.sleep(forTimeInterval: 0.01)
+        }
+        if shouldStop() { return }
         player.scheduleBuffer(buffer)
         queuedOutputFrames += Int(buffer.frameLength)
         if !playbackScheduled && queuedOutputFrames >= minimumFrames {
@@ -604,7 +625,7 @@ private final class SpotifyFilterEngine {
             channels[0][frame] = samples[frame * 2]
             channels[1][frame] = samples[frame * 2 + 1]
         }
-        queuePlayback(buffer, minimumFrames:cycleFrames)
+        try queuePlayback(buffer, minimumFrames:cycleFrames)
     }
 
     private func scheduleOverlap(_ samples: [Float]) throws {
@@ -680,7 +701,7 @@ private final class SpotifyFilterEngine {
         }
         let outputRMS = sqrt(outputSumSquares / Double(max(1, output.count)))
         let baseFrames = hopFrames <= 48000 ? hopFrames : 2 * hopFrames
-        queuePlayback(buffer, minimumFrames:guideLead >= 10 ? Int(guideLead * 48000) : baseFrames)
+        try queuePlayback(buffer, minimumFrames:guideLead >= 10 ? Int(guideLead * 48000) : baseFrames)
         scheduledOutputBlocks += 1
         if let lastOutputSchedule {
             let intervalMs = Date().timeIntervalSince(lastOutputSchedule) * 1000
@@ -854,6 +875,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     }
     private let language = NSPopUpButton()
     private let guideText = NSTextView()
+    private let guideHeading = NSTextField(labelWithString: "")
     private let scroll = GuideScrollView()
     private let lead = NSPopUpButton()
     private var guideAnticipation:Double { lead.indexOfSelectedItem == 5 ? 10 : Double(max(0,lead.indexOfSelectedItem)) }
@@ -879,6 +901,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         catch { status.stringValue="No se pudo abrir la guía: "+error.localizedDescription }
     }
     private func refreshGuide() {
+        guideHeading.stringValue = engine.guide.heading(at: engine.playbackSeconds())
         guard !archived else { return }
         let (display,range)=engine.guide.display(engine.playbackSeconds())
         let text = display.isEmpty
@@ -895,9 +918,16 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
                 layout.ensureLayout(for: container)
                 let height = layout.usedRect(for:container).maxY + 2 * guideText.textContainerInset.height
                 guideText.setFrameSize(NSSize(width:viewport.bounds.width,height:max(viewport.bounds.height,height)))
-                let glyphs = layout.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
-                let line = layout.boundingRect(forGlyphRange: glyphs, in: container)
-                viewport.scroll(to:NSPoint(x:0, y:max(0, line.midY + guideText.textContainerOrigin.y - viewport.bounds.height*0.38)))
+                let content = text as NSString
+                let current = content.range(of: "\n\n", options: .backwards,
+                                            range: NSRange(location: 0, length: range.location))
+                let previous = current.location == NSNotFound ? current
+                    : content.range(of: "\n\n", options: .backwards,
+                                    range: NSRange(location: 0, length: current.location))
+                let preceding = previous.location == NSNotFound ? 0 : NSMaxRange(previous)
+                let glyph = layout.glyphIndexForCharacter(at: min(preceding, content.length - 1))
+                let top = layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil).minY
+                viewport.scroll(to:NSPoint(x:0, y:max(0, top + guideText.textContainerOrigin.y)))
                 scroll.reflectScrolledClipView(viewport)
             }
         }
@@ -1133,6 +1163,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         catalogSwitch.target = self
         catalogSwitch.action = #selector(guideChanged)
         guide.addArrangedSubview(catalogSwitch)
+        guideHeading.font = .systemFont(ofSize: 12, weight: .semibold)
+        guide.addArrangedSubview(guideHeading)
         let history = NSButton(title: "Guías guardadas…", target: self, action: #selector(history))
         let follow = NSButton(title: "Volver al momento actual", target: self, action: #selector(resumeGuide))
         for button in [history, follow] {
@@ -1158,7 +1190,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         scroll.backgroundColor = Studio.background
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
-        scroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 82).isActive = true
+        scroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 185).isActive = true
         scroll.setContentHuggingPriority(.defaultLow, for: .vertical)
         span(scroll, in: guide)
         span(guide, in: root)

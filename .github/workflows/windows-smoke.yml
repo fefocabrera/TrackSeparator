@@ -39,3 +39,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Load the model and separate a stereo sample
         run: python windows/smoke.py
+      - name: Test guide regressions
+        run: |
+          python windows/test_karaoke.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python windows/test_startup.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python streaming-prototype/quality-beta/test_guide_quality.py
