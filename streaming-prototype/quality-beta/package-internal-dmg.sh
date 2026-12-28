@@ -40,7 +40,7 @@ cd "$STAGE"
 env -i PATH=/usr/bin:/bin PYTHONHOME="$PYTHONHOME" DYLD_FRAMEWORK_PATH="$FRAMEWORKS" \
   PYTHONPATH="$RESOURCES:$RESOURCES/python-packages" PYTHONDONTWRITEBYTECODE=1 \
   PYTHONNOUSERSITE=1 XDG_CACHE_HOME="$RESOURCES/guide-cache" \
-  "$PYTHONHOME/bin/python3.12" - "$RESOURCES" <<'PY'
+  "$PYTHONHOME/bin/python3.12" - "$RESOURCES" "$PROJECT/smoke_htdemucs6.py" <<'PY'
 from pathlib import Path
 import math
 import struct
@@ -73,6 +73,14 @@ _, marker, result = worker.stdout.partition(b"MODEL_READY\t")
 assert marker, "El separador no confirmó que estuviera listo"
 _, pcm = result.split(b"\n", 1)
 assert len(pcm) == frames * 8 and any(pcm), "El separador no devolvió el audio esperado"
+six_model = resources / "models" / "htdemucs_6s-27M-v1.0-F16.gguf"
+if six_model.is_file():
+    subprocess.run(
+        [sys.executable, sys.argv[2],
+         str(resources.parent / "MacOS" / "htdemucs_sample_worker"),
+         str(resources.parent / "Frameworks" / "libstems.dylib"), str(six_model)],
+        check=True, timeout=200,
+    )
 print("Entorno local, modelos de acordes, Whisper y separador verificados.")
 PY
 

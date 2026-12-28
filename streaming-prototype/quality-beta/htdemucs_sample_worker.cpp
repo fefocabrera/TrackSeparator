@@ -1,6 +1,7 @@
 #include "libstems_v1.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -29,8 +30,9 @@ template <typename T> bool write_exact(const T* src, size_t count) {
 }
 
 int main(int argc, char** argv) {
-  if (argc != 4) {
-    std::cerr << "usage: htdemucs_sample_worker MODEL LIBSTEMS FRAMES\n";
+  const bool six_mode = argc == 5 && std::strcmp(argv[4], "--six") == 0;
+  if (argc != 4 && !six_mode) {
+    std::cerr << "usage: htdemucs_sample_worker MODEL LIBSTEMS FRAMES [--six]\n";
     return 2;
   }
   const std::string model_path = argv[1];
@@ -78,8 +80,8 @@ int main(int argc, char** argv) {
     return 4;
   }
 
-  std::cout << "MODEL_READY\n" << std::flush;
-  std::vector<float> gains(4), input(frames * 2U);
+  if (!six_mode) std::cout << "MODEL_READY\n" << std::flush;
+  std::vector<float> gains(six_mode ? 6U : 4U), input(frames * 2U);
   stems_request_v1 request{};
   request.size = sizeof(request);
   api->request_init(&request);
@@ -93,11 +95,80 @@ int main(int argc, char** argv) {
   stems_model_info_v1 info{};
   info.size = sizeof(info);
   api->model_info_init(&info);
-  api->model_info(context, &info, &error);
+  const auto info_status = api->model_info(context, &info, &error);
+  // Six-track sessions use the actual trained six-source model, never a
+  // four-track model with dummy guitar/piano. Validate the complete name map
+  // before reporting ready, regardless of the native model's output order.
+  const std::array<const char*, 6> six_names = {"bass", "vocals", "other", "drums", "guitar", "piano"};
+  std::array<int, 6> six_source_index;
+  six_source_index.fill(-1);
+  if (six_mode) {
+    bool valid = info_status == STEMS_STATUS_OK_V1 && info.name &&
+        std::strcmp(info.name, "htdemucs_6s") == 0 && info.n_sources == six_names.size() &&
+        info.audio_channels == 2;
+    if (valid) {
+      for (uint32_t source = 0; source < info.n_sources; ++source) {
+        const char* name = info.source_names[source];
+        auto found = std::find_if(six_names.begin(), six_names.end(),
+            [name](const char* expected) { return name && std::strcmp(name, expected) == 0; });
+        if (found == six_names.end()) { valid = false; break; }
+        const auto index = static_cast<size_t>(found - six_names.begin());
+        if (six_source_index[index] != -1) { valid = false; break; }
+        six_source_index[index] = static_cast<int>(source);
+      }
+    }
+    if (!valid || std::any_of(six_source_index.begin(), six_source_index.end(),
+                              [](int index) { return index < 0; })) {
+      std::cerr << "Se requiere el modelo exacto HTDemucs de seis pistas.\n";
+      api->context_destroy(context);
+      return 5;
+    }
+  }
+  if (six_mode) std::cout << "MODEL_READY\n" << std::flush;
 
-  while (read_exact(gains.data(), gains.size())) {
+  // Existing 4-stem wire protocol remains byte-for-byte compatible.
+  // In --six mode: uint32 frame count (top bit requests mono vocal guide),
+  // six f32 gains, interleaved stereo PCM. Reply is stereo PCM and, if
+  // requested, the unmuted vocal estimate as mono PCM. All values LE.
+  while (true) {
+    bool voice_requested = false;
+    if (six_mode) {
+      uint32_t header = 0;
+      if (!read_exact(&header, 1)) break;
+      voice_requested = (header & 0x80000000U) != 0;
+      if ((header & 0x7fffffffU) != frames) {
+        std::cerr << "Tamaño de bloque HTDemucs inválido.\n";
+        api->context_destroy(context);
+        return 8;
+      }
+    }
+    if (!read_exact(gains.data(), gains.size())) break;
     if (!read_exact(input.data(), input.size())) break;
+    if (six_mode && (!std::all_of(gains.begin(), gains.end(), [](float x) {
+          return std::isfinite(x) && x >= 0.0f && x <= 1.0f;
+        }) || !std::all_of(input.begin(), input.end(), [](float x) { return std::isfinite(x); }))) {
+      std::cerr << "PCM o faders HTDemucs inválidos.\n";
+      api->context_destroy(context);
+      return 8;
+    }
     if (std::all_of(input.begin(), input.end(), [](float x) { return std::abs(x) <= 1e-7f; })) {
+      if (six_mode && std::all_of(gains.begin(), gains.end(), [](float x) { return x == 0.0f; }))
+        std::fill(input.begin(), input.end(), 0.0f);
+      if (!write_exact(input.data(), input.size())) break;
+      if (voice_requested) {
+        std::vector<float> voice(frames, 0.0f);
+        if (!write_exact(voice.data(), voice.size())) break;
+      }
+      continue;
+    }
+    if (six_mode && !voice_requested && std::all_of(gains.begin(), gains.end(),
+                                                    [](float value) { return value == 1.0f; })) {
+      if (!write_exact(input.data(), input.size())) break;
+      continue;
+    }
+    if (six_mode && !voice_requested && std::all_of(gains.begin(), gains.end(),
+                                                    [](float value) { return value == 0.0f; })) {
+      std::fill(input.begin(), input.end(), 0.0f);
       if (!write_exact(input.data(), input.size())) break;
       continue;
     }
@@ -110,7 +181,8 @@ int main(int argc, char** argv) {
       api->context_destroy(context);
       return 6;
     }
-    if (result.n_samples != frames || result.n_channels != 2 || result.n_sources < 4) {
+    if (result.n_samples != frames || result.n_channels != 2 || result.n_sources < 4 ||
+        (six_mode && (result.n_sources != six_names.size() || !result.samples))) {
       std::cerr << "HTDemucs devolvió un formato de audio inesperado.\n";
       api->result_free(&result);
       api->context_destroy(context);
@@ -118,22 +190,56 @@ int main(int argc, char** argv) {
     }
 
     std::vector<float> output(frames * 2U, 0.0f);
-    for (size_t frame = 0; frame < frames; ++frame) {
-      for (size_t channel = 0; channel < 2; ++channel) {
-        const size_t mix_index = frame * 2 + channel;
-        double sample = input[mix_index];
-        for (uint32_t source = 0; source < result.n_sources; ++source) {
-          const char* name = source < STEMS_MAX_SOURCES_V1 ? info.source_names[source] : nullptr;
-          int gain_index = -1;
-          if (name && std::strcmp(name, "bass") == 0) gain_index = 0;
-          else if (name && std::strcmp(name, "vocals") == 0) gain_index = 1;
-          else if (name && std::strcmp(name, "other") == 0) gain_index = 2;
-          else if (name && std::strcmp(name, "drums") == 0) gain_index = 3;
-          if (gain_index < 0) continue;
-          const size_t stem_index = ((size_t)source * 2 + channel) * frames + frame;
-          sample += ((double)gains[gain_index] - 1.0) * result.samples[stem_index];
+    std::vector<float> voice(voice_requested ? frames : 0U, 0.0f);
+    if (six_mode) {
+      // Compensate imperfect model reconstruction in the "other" track only.
+      // This ensures unity is the original mix and all faders at zero is
+      // silence, while guitar and piano each apply their own actual estimate.
+      for (size_t frame = 0; frame < frames; ++frame) {
+        for (size_t channel = 0; channel < 2; ++channel) {
+          const size_t mix_index = frame * 2 + channel;
+          double sample = static_cast<double>(gains[2]) * input[mix_index];
+          for (size_t gain = 0; gain < six_names.size(); ++gain) {
+            const size_t stem_index = (static_cast<size_t>(six_source_index[gain]) * 2 + channel) * frames + frame;
+            const float estimate = result.samples[stem_index];
+            if (!std::isfinite(estimate)) {
+              std::cerr << "HTDemucs devolvió muestras no finitas.\n";
+              api->result_free(&result);
+              api->context_destroy(context);
+              return 7;
+            }
+            // 'Other' absorbs the model reconstruction residual.
+            sample += static_cast<double>(gains[gain] - gains[2]) * estimate;
+            if (voice_requested && gain == 1) voice[frame] += estimate * 0.5f;
+          }
+          output[mix_index] = static_cast<float>(sample);
+          if (!std::isfinite(output[mix_index]) ||
+              (voice_requested && !std::isfinite(voice[frame]))) {
+            std::cerr << "HTDemucs devolvió una mezcla no finita.\n";
+            api->result_free(&result);
+            api->context_destroy(context);
+            return 7;
+          }
         }
-        output[mix_index] = (float)sample;
+      }
+    } else {
+      for (size_t frame = 0; frame < frames; ++frame) {
+        for (size_t channel = 0; channel < 2; ++channel) {
+          const size_t mix_index = frame * 2 + channel;
+          double sample = input[mix_index];
+          for (uint32_t source = 0; source < result.n_sources; ++source) {
+            const char* name = source < STEMS_MAX_SOURCES_V1 ? info.source_names[source] : nullptr;
+            int gain_index = -1;
+            if (name && std::strcmp(name, "bass") == 0) gain_index = 0;
+            else if (name && std::strcmp(name, "vocals") == 0) gain_index = 1;
+            else if (name && std::strcmp(name, "other") == 0) gain_index = 2;
+            else if (name && std::strcmp(name, "drums") == 0) gain_index = 3;
+            if (gain_index < 0) continue;
+            const size_t stem_index = ((size_t)source * 2 + channel) * frames + frame;
+            sample += ((double)gains[gain_index] - 1.0) * result.samples[stem_index];
+          }
+          output[mix_index] = (float)sample;
+        }
       }
     }
     float peak = 0.0f;
@@ -145,6 +251,7 @@ int main(int argc, char** argv) {
     }
     api->result_free(&result);
     if (!write_exact(output.data(), output.size())) break;
+    if (voice_requested && !write_exact(voice.data(), voice.size())) break;
   }
 
   api->context_destroy(context);

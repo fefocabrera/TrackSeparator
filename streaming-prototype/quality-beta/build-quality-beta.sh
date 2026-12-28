@@ -14,6 +14,23 @@ SDK_CACHE="${TRACKSEPARATOR_SWIFT_CACHE:-/private/tmp/swift-module-cache}"
 mkdir -p "$MACOS" "$CONTENTS/Resources/models" "$CONTENTS/Frameworks" "$SDK_CACHE"
 cp "$ROOT/streaming-prototype/models/htdemucs/htdemucs-42M-v1.0-F16.gguf" \
   "$CONTENTS/Resources/models/htdemucs-42M-v1.0-F16.gguf"
+# Standard offline builds are unchanged. A release including the optional
+# six-track mode explicitly opts in to provisioning the pinned extra weights.
+SIX_DIR="$ROOT/streaming-prototype/models/htdemucs"
+SIX_MODEL="htdemucs_6s-27M-v1.0-F16.gguf"
+case "${TRACKSEPARATOR_INCLUDE_SIX:-auto}" in
+  1) sh "$PROJECT/prepare-six-stem-model.sh" "$SIX_DIR"; SIX_READY=1 ;;
+  0) SIX_READY=0 ;;
+  auto)
+    if sh "$PROJECT/prepare-six-stem-model.sh" --offline "$SIX_DIR"; then SIX_READY=1
+    else SIX_READY=0; printf 'Optional six-stem model not cached (TRACKSEPARATOR_INCLUDE_SIX=1 to include).\n'; fi ;;
+  *) printf 'TRACKSEPARATOR_INCLUDE_SIX must be auto, 0, or 1.\n' >&2; exit 2 ;;
+esac
+if [ "$SIX_READY" = 1 ]; then
+  cp "$SIX_DIR/$SIX_MODEL" "$SIX_DIR/htdemucs6-LICENSE" "$SIX_DIR/htdemucs6-NOTICE" "$CONTENTS/Resources/models/"
+else
+  rm -f "$CONTENTS/Resources/models/$SIX_MODEL" "$CONTENTS/Resources/models/htdemucs6-LICENSE" "$CONTENTS/Resources/models/htdemucs6-NOTICE"
+fi
 cp "$ROOT/streaming-prototype/models/xumx_slicq_v2.onnx" \
   "$CONTENTS/Resources/models/xumx_slicq_v2.onnx"
 cp "$ROOT/streaming-prototype/models/xumx_slicq_v2.json" \
