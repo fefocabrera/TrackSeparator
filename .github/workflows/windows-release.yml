@@ -56,9 +56,28 @@ jobs:
           foreach ($name in 'app.py','audio_routing.py','live_guide.py','karaoke.py','Start.cmd','requirements.txt','README.md','VERSION') {
             Copy-Item -LiteralPath (Join-Path 'windows' $name) -Destination $payload -Force
           }
-          foreach ($name in 'guide_worker.py','guide_metadata.py','reference_lyrics.py') {
+          foreach ($name in 'guide_worker.py','guide_metadata.py','reference_lyrics.py','separation_modes.json') {
             Copy-Item -LiteralPath (Join-Path 'streaming-prototype/quality-beta' $name) -Destination $payload -Force
           }
+          # Use the existing, verified runtime DLLs, but rebuild the worker for its
+          # additional opt-in six-source protocol. The legacy ABI is preserved.
+          $build = Join-Path $env:RUNNER_TEMP 'six-stem-worker'
+          New-Item -ItemType Directory -Force $build | Out-Null
+          $header = Join-Path $build 'libstems_v1.h'
+          curl.exe --fail --location --retry 2 'https://raw.githubusercontent.com/betweentwomidnights/stems.cpp/ea608c2a1f2db45a6aac5d4c23bf9446ff9a1548/src/libstems_v1.h' --output $header
+          if ($LASTEXITCODE -ne 0 -or (Get-FileHash $header).Hash.ToLowerInvariant() -ne 'c17bbea2776fda766dc3bbf6b2bbf2bfe3c5690e24c0271803bb0c6888b3b12a') { throw 'Invalid pinned stems ABI header' }
+          $zigZip = Join-Path $build 'zig.zip'
+          curl.exe --fail --location --retry 2 'https://ziglang.org/download/0.15.2/zig-x86_64-windows-0.15.2.zip' --output $zigZip
+          if ($LASTEXITCODE -ne 0 -or (Get-FileHash $zigZip).Hash.ToLowerInvariant() -ne '3a0ed1e8799a2f8ce2a6e6290a9ff22e6906f8227865911fb7ddedc3cc14cb0c') { throw 'Invalid pinned Zig archive' }
+          Expand-Archive -LiteralPath $zigZip -DestinationPath $build
+          $zig = Join-Path $build 'zig-x86_64-windows-0.15.2/zig.exe'
+          $worker = Join-Path $payload 'htdemucs/htdemucs_sample_worker.exe'
+          & $zig c++ -target x86_64-windows-gnu -std=c++17 -O2 -I $build streaming-prototype/quality-beta/htdemucs_sample_worker.cpp -o $worker
+          if ($LASTEXITCODE -ne 0) { throw 'Could not build six-stem worker' }
+          python windows/prepare_six_model.py --models (Join-Path $payload 'models') --licenses (Join-Path $payload 'licenses')
+          if ($LASTEXITCODE -ne 0) { throw 'Six-stem model did not pass checksum validation' }
+          python windows/smoke_six_worker.py --worker $worker --library (Join-Path $payload 'htdemucs/stems.dll') --models (Join-Path $payload 'models') --check-legacy
+          if ($LASTEXITCODE -ne 0) { throw 'Six-stem native smoke failed' }
           New-Item -ItemType Directory -Force windows/output
           $version = (Get-Content windows/VERSION -Raw).Trim()
           $zip = "windows/output/Live-Track-Separator-Windows-$version.zip"
@@ -77,8 +96,11 @@ jobs:
           $install = Join-Path $env:RUNNER_TEMP "installed"
           $process = Start-Process -FilePath $setup -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=`"$install`"" -Wait -PassThru
           if ($process.ExitCode -ne 0) { throw "Installer failed: $($process.ExitCode)" }
-          foreach ($file in 'Start.cmd','karaoke.py','whisper/guide_voice.exe','models/guide/chords_dccrf.pkl','htdemucs/htdemucs_sample_worker.exe') {
+          foreach ($file in 'Start.cmd','karaoke.py','whisper/guide_voice.exe','models/guide/chords_dccrf.pkl','htdemucs/htdemucs_sample_worker.exe','models/htdemucs_6s-27M-v1.0-F16.gguf','licenses/HTDemucs-6s-LICENSE.txt','licenses/HTDemucs-6s-NOTICE.txt') {
             if (!(Test-Path (Join-Path $install $file))) { throw "Missing installed file: $file" }
+          }
+          if ((Get-FileHash (Join-Path $install 'models/htdemucs_6s-27M-v1.0-F16.gguf')).Hash.ToLowerInvariant() -ne '37f766646feb272ab022d83f054f0d395f7326915b3edd72535adb7c432aba13') {
+            throw 'Installed six-stem model hash mismatch'
           }
       - uses: actions/upload-artifact@v4
         with:
@@ -108,7 +130,7 @@ jobs:
           name=$(basename "$installer" -Setup.exe)
           version=${name#Live-Track-Separator-Windows-}
           cat > release-notes.md <<'EOF'
-          Live Track Separator para Windows 11 x64 con guía sincronizada y control de cuota para el reconocimiento opcional.
+          Live Track Separator para Windows 11 x64 con guía sincronizada. Incluye el modo opcional HTDemucs de seis pistas (experimental, con más latencia); el modo Fluido sigue siendo el predeterminado.
 
           Cerrá la versión anterior antes de instalar. Descargá **Setup.exe**. Requiere Python 3.12 x64 y VB-CABLE. [Guía de Windows](https://github.com/fefocabrera/TrackSeparator/blob/main/windows/README.md)
 

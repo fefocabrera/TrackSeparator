@@ -4,6 +4,8 @@ import hashlib
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
 
+from prepare_six_model import LICENSES, MODEL_SHA256, SIX_MODEL, matches
+
 folder = Path(__file__).resolve().parent
 prototype = folder.parent / "streaming-prototype"
 models = prototype / "models"
@@ -15,6 +17,8 @@ parser.add_argument("--guide-runtime", type=Path, required=True,
 parser.add_argument("--madmom-source", type=Path, required=True,
                     help="Checkout of madmom-infer including its notices")
 parser.add_argument("--output", type=Path, help="Optional destination ZIP")
+parser.add_argument("--without-six-stems", action="store_true",
+                    help="Build a legacy bundle without the optional 6s model")
 args = parser.parse_args()
 models = args.models
 worker = prototype / "quality-beta" / "separate_hybrid_xumx.py"
@@ -22,6 +26,13 @@ model = models / "xumx_slicq_v2.onnx"
 expected = "1f0cf2e927a63127ed38337b44a28cc1ce36124ceccf3f85c8b8cc9f1bd718a1"
 if hashlib.sha256(model.read_bytes()).hexdigest() != expected:
     raise SystemExit("El archivo ONNX no coincide con el modelo esperado.")
+
+if not args.without_six_stems:
+    assets = [(models / SIX_MODEL, MODEL_SHA256)]
+    assets += [(models / "six-licenses" / name, digest) for name, digest in LICENSES.values()]
+    for path, digest in assets:
+        if not matches(path, digest):
+            raise SystemExit(f"Falta o no coincide {path}. Ejecutá prepare_six_model.py antes de empaquetar.")
 
 output = folder / "output"
 output.mkdir(exist_ok=True)
@@ -54,6 +65,10 @@ with ZipFile(target, "w", compression=ZIP_DEFLATED) as archive:
         archive.write(models / "refined" / name, f"models/refined/{name}")
     ht_model = "htdemucs-42M-v1.0-F16.gguf"
     archive.write(models / ht_model, f"models/{ht_model}", compress_type=ZIP_STORED)
+    if not args.without_six_stems:
+        archive.write(models / SIX_MODEL, f"models/{SIX_MODEL}", compress_type=ZIP_STORED)
+        for name, _ in LICENSES.values():
+            archive.write(models / "six-licenses" / name, f"licenses/{name}")
     for runtime_file in args.ht_runtime.iterdir():
         if runtime_file.suffix.lower() == ".dll" or runtime_file.name in (
                 "htdemucs_sample_worker.exe", "BUILD-INFO.json", "THIRD_PARTY_NOTICES.md",
