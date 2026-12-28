@@ -1,0 +1,56 @@
+name: iOS audio trial
+
+on:
+  push:
+    paths:
+      - 'mobile/ios/**'
+      - '.github/workflows/ios-audio-trial.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ios:
+    runs-on: macos-26
+    timeout-minutes: 12
+    defaults:
+      run:
+        working-directory: mobile/ios
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate project and compile for iPhone without signing
+        run: |
+          set -euo pipefail
+          sdk=$(find /Applications -maxdepth 1 -name 'Xcode_27*.app' | sort -V | tail -1)
+          if [ -n "$sdk" ]; then export DEVELOPER_DIR="$sdk/Contents/Developer"; fi
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          package="$RUNNER_TEMP/xcodegen.zip"
+          curl --fail --silent --show-error --location --retry 3 https://github.com/yonaskolb/XcodeGen/releases/download/2.44.1/xcodegen.zip -o "$package"
+          echo "a2e905fb68446e9bb4008cdfe2e13e3f176d0cbcca828b71770f8e53fca91b73  $package" | shasum -a 256 -c -
+          unzip -q "$package" -d "$RUNNER_TEMP"
+          "$RUNNER_TEMP/xcodegen/bin/xcodegen" generate
+          xcodebuild -project TrackSeparatorCaptureProbe.xcodeproj \
+            -scheme TrackSeparatorCaptureProbe -configuration Debug -sdk iphoneos \
+            -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/ios-probe-build" \
+            CODE_SIGNING_ALLOWED=NO build
+          app="$RUNNER_TEMP/ios-probe-build/Build/Products/Debug-iphoneos/TrackSeparatorCaptureProbe.app"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :UIBackgroundModes:0' "$app/Info.plist")" = screen-capture
+          test "$(/usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$app/Info.plist")" = 27.0
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")" = com.trackseparator.captureprobe
+          test -s "$app/WebAudioTrial.html"
+          test "$(lipo -archs "$app/TrackSeparatorCaptureProbe")" = arm64
+          mkdir -p "$RUNNER_TEMP/ios-probe-package/Payload"
+          ditto "$app" "$RUNNER_TEMP/ios-probe-package/Payload/TrackSeparatorCaptureProbe.app"
+          cd "$RUNNER_TEMP/ios-probe-package"
+          zip -qyr TrackSeparator-CaptureProbe-iOS27-unsigned.ipa Payload
+          unzip -tq TrackSeparator-CaptureProbe-iOS27-unsigned.ipa
+          shasum -a 256 TrackSeparator-CaptureProbe-iOS27-unsigned.ipa > SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ios-capture-probe-unsigned
+          path: |
+            ${{ runner.temp }}/ios-probe-package/TrackSeparator-CaptureProbe-iOS27-unsigned.ipa
+            ${{ runner.temp }}/ios-probe-package/SHA256SUMS.txt
+          if-no-files-found: error

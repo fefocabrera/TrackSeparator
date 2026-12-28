@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="es">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+body { color-scheme:dark; background:#121212; color:#eee; font:17px/1.45 system-ui; padding:14px }
+input,button,select { display:block; width:100%; box-sizing:border-box; font:inherit; padding:12px; margin:10px 0; border-radius:10px }
+button { background:#f6a451; color:#191410; border:0; font-weight:600 }
+meter { width:100%; height:24px }
+</style>
+<h2>Prueba de salida</h2>
+<p>Empezá con el tono o pegá la URL HTTPS directa de una transmisión autorizada que permita acceso CORS.</p>
+<input id="url" type="url" placeholder="https://…" aria-label="Transmisión en vivo">
+<button id="tone">Probar tono durante 8 s</button>
+<button id="stream">Reproducir transmisión</button>
+<label>Salida
+<select id="mode">
+<option value="direct">Directa</option>
+<option value="filtered">Filtro de prueba · pasa bajos</option>
+<option value="silent">Silencio</option>
+</select></label>
+<label>Entrada antes del filtro <meter id="level" max="1"></meter></label>
+<p id="status" role="status">Elegí Silencio. Si el medidor sigue activo y dejás de escuchar, la app controla la salida.</p>
+<button id="stop">Detener</button>
+<script>
+const field = id => document.getElementById(id);
+let trial;
+function stopTrial() {
+    if (!trial) return;
+    const {context, media, animation} = trial;
+    trial = null;
+    cancelAnimationFrame(animation);
+    if (media) {
+        media.pause();
+        media.removeAttribute('src');
+        media.load();
+    }
+    context.close();
+    field('level').value = 0;
+    field('status').textContent = 'Detenido';
+}
+function route() {
+    if (!trial) return;
+    const {context, input, filter, output} = trial;
+    const mode = field('mode').value;
+    input.disconnect();
+    input.connect(mode === 'filtered' ? filter : output);
+    output.gain.setTargetAtTime(mode === 'silent' ? 0 : 0.45, context.currentTime, 0.01);
+}
+function startTrial(tone) {
+    stopTrial();
+    const status = field('status');
+    const url = field('url').value.trim();
+    if (!tone && !/^https:\/\//i.test(url)) {
+        status.textContent = 'Ingresá una URL HTTPS directa de audio.';
+        return;
+    }
+    const context = new AudioContext();
+    const input = context.createAnalyser();
+    const filter = context.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.value = 350;
+    const output = context.createGain();
+    output.gain.value = 0;
+    filter.connect(output);
+    output.connect(context.destination);
+    const current = trial = {context, input, filter, output};
+    route();
+    function fail() {
+        if (trial !== current) return;
+        stopTrial();
+        status.textContent = 'No se pudo reproducir. Revisá conexión, formato y permisos CORS de la fuente.';
+    }
+    context.resume().catch(fail);
+    if (tone) {
+        const oscillator = context.createOscillator();
+        oscillator.frequency.value = 1200;
+        const quiet = context.createGain();
+        quiet.gain.value = 0.1;
+        oscillator.connect(quiet).connect(input);
+        oscillator.onended = () => { if (trial === current) stopTrial(); };
+        oscillator.start();
+        oscillator.stop(context.currentTime + 8);
+    } else {
+        const media = current.media = new Audio();
+        media.crossOrigin = 'anonymous';
+        media.onerror = fail;
+        media.onended = () => { if (trial === current) stopTrial(); };
+        media.src = url;
+        context.createMediaElementSource(media).connect(input);
+        media.play().catch(fail);
+    }
+    const data = new Float32Array(input.fftSize);
+    function measure() {
+        if (trial !== current) return;
+        input.getFloatTimeDomainData(data);
+        let peak = 0;
+        for (const sample of data) peak = Math.max(peak, Math.abs(sample));
+        field('level').value = Math.sqrt(peak);
+        status.textContent = peak > 0.0001 ? 'Señal de entrada detectada' : 'Esperando señal de entrada…';
+        current.animation = requestAnimationFrame(measure);
+    }
+    measure();
+}
+field('tone').onclick = () => startTrial(true);
+field('stream').onclick = () => startTrial(false);
+field('mode').onchange = route;
+field('stop').onclick = stopTrial;
+window.addEventListener('pagehide', stopTrial);
+</script>
+</html>

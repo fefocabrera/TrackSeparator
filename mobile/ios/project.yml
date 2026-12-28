@@ -6,14 +6,14 @@ targets:
   TrackSeparatorCaptureProbe:
     type: application
     platform: iOS
-    sources: [CaptureProbe.swift]
+    sources: [CaptureProbe.swift, WebAudioTrial.swift, WebAudioTrial.html]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.trackseparator.captureprobe
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_FILE: Info.plist
-        MARKETING_VERSION: "0.10"
-        CURRENT_PROJECT_VERSION: "11"
+        MARKETING_VERSION: "0.11"
+        CURRENT_PROJECT_VERSION: "12"
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "1,2"
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES

@@ -9,6 +9,7 @@ private let trialLog = Logger(subsystem: "com.trackseparator.captureprobe", cate
 
 @main
 struct CaptureProbe: App {
+    @State private var webTrial = false
     @StateObject private var probe = Probe()
     var body: some Scene {
         WindowGroup {
@@ -17,7 +18,18 @@ struct CaptureProbe: App {
                 Text("TRACK SEPARATOR").font(.caption.monospaced().weight(.semibold))
                     .foregroundStyle(Color.orange)
                 Text("Audio del dispositivo").font(.largeTitle.bold())
-                Text("Prueba 0.10 · iOS 27").foregroundStyle(.secondary)
+                Text("Prueba 0.11 · iOS 27").foregroundStyle(.secondary)
+                Button("Probar audio web en vivo") { webTrial = true }
+                    .buttonStyle(.bordered)
+                    .disabled(probe.active || probe.requesting || probe.monitoring)
+                    .sheet(isPresented: $webTrial) {
+                        NavigationStack {
+                            WebAudioTrial()
+                                .navigationTitle("Audio web")
+                                .navigationBarTitleDisplayMode(.inline)
+                                .toolbar { Button("Cerrar") { webTrial = false } }
+                        }
+                    }
                 ProgressView(value: probe.level).tint(.orange)
                     .accessibilityLabel("Nivel de audio recibido")
                 Text(probe.status).font(.callout)
@@ -31,6 +43,14 @@ struct CaptureProbe: App {
                 }.pickerStyle(.menu).disabled(probe.monitoring || probe.requesting || probe.active && probe.mode == .bluetoothFirst)
                 Text(probe.mode.help).font(.footnote)
                 if probe.mode.usesVoice {
+                    Picker("Retardo agregado", selection: $probe.addDelay) {
+                        Text("Mínimo").tag(false)
+                        Text("Con eco").tag(true)
+                    }.pickerStyle(.segmented).disabled(probe.monitoring)
+                    Toggle("Reducir el centro estéreo", isOn: $probe.reduceCenter)
+                        .disabled(probe.monitoring)
+                    Text("Probá primero con volumen de copia en cero para oír el original residual. Después subilo y compará los dos retardos. El filtro reduce también otros sonidos centrados.")
+                        .font(.footnote)
                     Slider(value: $probe.copyVolume, in: 0...1) {
                         Text("Volumen de la copia")
                     }
@@ -46,7 +66,7 @@ struct CaptureProbe: App {
                 if !probe.monitorStatus.isEmpty {
                     Text(probe.monitorStatus).font(.callout)
                 }
-                Text("La copia tiene 0,7 s de retraso, o 1,2 s en dos motores. En modo máximo suena de forma continua. Bajá su volumen a cero durante la prueba para escuchar cuánto queda del original.")
+                Text("Mínimo conserva la latencia de captura y reproducción. Con eco agrega 0,7 s o 1,2 s con dos motores.")
                     .font(.footnote).foregroundStyle(.secondary)
                 Text("Las pruebas duran 8 s, o 45 s si Bluetooth se activa antes de la captura. El medidor indica la captura, no el volumen del parlante. No se guarda audio ni video.")
                     .font(.footnote).foregroundStyle(.secondary)
@@ -91,6 +111,8 @@ private final class Probe: NSObject, ObservableObject {
     @Published private(set) var captureReady = false
     @Published private(set) var monitoring = false
     @Published private(set) var monitorStatus = ""
+    @Published var addDelay = false
+    @Published var reduceCenter = false
     @Published var copyVolume = 0.5 {
         didSet {
             guard monitoring, mode.usesVoice, let meter else { return }
@@ -187,7 +209,12 @@ private final class Probe: NSObject, ObservableObject {
             if mode.usesBluetooth {
                 try startBluetoothTone(session, requestedDucking: requestedDucking)
             } else if let meter {
-                try meter.queue.sync { try meter.enableMonitor(voice: voice, split: split, volume: volume) }
+                let delayed = !voice || addDelay
+                let filterCenter = voice && reduceCenter
+                try meter.queue.sync {
+                    try meter.enableMonitor(voice: voice, split: split, volume: volume,
+                                            delayed: delayed, reduceCenter: filterCenter)
+                }
                 monitorStatus = "Preparando copia…"
             }
             let id = trialID
@@ -367,8 +394,8 @@ private final class Meter: NSObject, SCStreamOutput {
         monitor?.setVolume(volume)
     }
 
-    func enableMonitor(voice: Bool, split: Bool, volume: Float) throws {
-        let output = PlaybackMonitor(queue: queue, continuous: voice, split: split, volume: volume)
+    func enableMonitor(voice: Bool, split: Bool, volume: Float, delayed: Bool, reduceCenter: Bool) throws {
+        let output = PlaybackMonitor(queue: queue, continuous: voice, split: split, volume: volume, delayed: delayed, reduceCenter: reduceCenter)
         if voice { try output.configureVoice(split: split) }
         monitor = output
     }
@@ -428,7 +455,13 @@ private final class PlaybackMonitor {
     private let continuous: Bool
     private var attenuationEngine: AVAudioEngine?
 
-    init(queue: DispatchQueue, continuous: Bool, split: Bool, volume: Float) {
+    private let delayed: Bool
+    private let reduceCenter: Bool
+
+    init(queue: DispatchQueue, continuous: Bool, split: Bool, volume: Float,
+         delayed: Bool, reduceCenter: Bool) {
+        self.delayed = delayed
+        self.reduceCenter = reduceCenter
         self.queue = queue
         self.continuous = continuous
         engine.attach(player)
@@ -513,8 +546,12 @@ private final class PlaybackMonitor {
             stop()
             engine.disconnectNodeOutput(player)
             engine.disconnectNodeOutput(delay)
-            engine.connect(player, to: delay, format: format)
-            engine.connect(delay, to: engine.mainMixerNode, format: format)
+            if delayed {
+                engine.connect(player, to: delay, format: format)
+                engine.connect(delay, to: engine.mainMixerNode, format: format)
+            } else {
+                engine.connect(player, to: engine.mainMixerNode, format: format)
+            }
             do {
                 try engine.start()
                 trialLog.notice("Playback engine started inputRate=\(rate) channels=\(outputChannels) routeRate=\(self.engine.outputNode.outputFormat(forBus: 0).sampleRate)")
@@ -543,6 +580,11 @@ private final class PlaybackMonitor {
                 peak = max(peak, abs(sample))
                 output[channel][frame] = sample * gain
             }
+            if reduceCenter && outputChannels == 2 {
+                let side = (output[0][frame] - output[1][frame]) * 0.5
+                output[0][frame] = side
+                output[1][frame] = side
+            }
         }
         testFrame = (testFrame + frames) % (2 * pulse)
         queuedFrames += frames
@@ -553,6 +595,10 @@ private final class PlaybackMonitor {
                 guard let self, self.generation == currentGeneration else { return }
                 self.queuedFrames -= frames
             }
+        }
+        if reduceCenter && outputChannels == 1 {
+            status = "Entrada mono. La copia se escucha sin reducción del centro."
+            return
         }
         status = peak > 0.001 ? (continuous ? "Copia continua activa" : "Copia activa · pulsos de prueba") : "Copia activa · sin señal en el canal de prueba"
     }
