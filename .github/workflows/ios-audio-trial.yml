@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   ios:
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 12
     defaults:
       run:
@@ -22,8 +22,6 @@ jobs:
       - name: Generate project and compile for iPhone without signing
         run: |
           set -euo pipefail
-          sdk=$(find /Applications -maxdepth 1 -name 'Xcode_27*.app' | sort -V | tail -1)
-          if [ -n "$sdk" ]; then export DEVELOPER_DIR="$sdk/Contents/Developer"; fi
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
           package="$RUNNER_TEMP/xcodegen.zip"
