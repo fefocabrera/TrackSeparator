@@ -2,6 +2,12 @@
 
 Prototipo para evaluar separación local y en vivo de stems en macOS, usando StemKit y StemgenRT como referencias. El alcance inicial aceptado es mezclar cuatro salidas con faders: voz, bajo, batería y `otros`; guitarra independiente queda para una iteración posterior.
 
+## Modo opcional HTDemucs de seis pistas (experimental)
+
+El selector de modelo de macOS, Windows y Android incorpora guitarra y piano independientes. Los modos existentes de cuatro pistas siguen siendo los predeterminados; el modelo adicional nunca se carga sin seleccionarlo. En Android se obtienen únicamente los pesos verificados del modelo al activarlo; en escritorio se pueden incluir durante el empaquetado. iOS conserva la prueba de captura y añade un motor PCM de seis pistas independiente: no dispone aún de reemplazo exclusivo del audio de Spotify/YouTube.
+
+Ver [criterios de validación](docs/OPTIONAL-SIX-STEMS.md), [macOS](streaming-prototype/quality-beta/HTDEMUCS6-MAC.md), [Windows](windows/README.md), [Android](mobile/android/README.md) e [iOS](mobile/ios/StemEngine/README.md). Las pruebas sintéticas en Linux verifican inferencia, formato y controles; cada dispositivo real todavía requiere pruebas de rendimiento, calidad y salida.
+
 ## Estado
 
 Prototipo de viabilidad. Se creó una primera app beta independiente en `streaming-prototype/macos-capture-probe/output/SpotifyStemFilter.app`, con faders de bajo, voz, otros y batería, selección de salida, captura por Core Audio Process Tap y worker xumx-SliCQ persistente. El bundle compila y su protocolo devolvió una ventana sintética completa y finita. Falta validar captura real con permiso de macOS, separación perceptual, salida continua y uso simultáneo con Ableton. La app trabaja fuera de Live; no cambia sus preferencias ni sus entradas. Ver la guía de uso en `streaming-prototype/macos-capture-probe/README.md`.

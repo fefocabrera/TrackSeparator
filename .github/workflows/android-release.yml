@@ -3,7 +3,8 @@ name: Build Android APK preview
 on:
   push:
     tags:
-      - 'android-v0.6.1-beta'
+      - 'android-v0.7.0-beta'
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -70,14 +71,14 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'APK compilation failed' }
           $release = Join-Path $env:RUNNER_TEMP 'android-release'
           New-Item -ItemType Directory -Path $release -Force | Out-Null
-          $apk = Join-Path $release 'TrackSeparator-Android-0.6.1-studio.apk'
+          $apk = Join-Path $release 'TrackSeparator-Android-0.7.0-six-stems.apk'
           Copy-Item -LiteralPath 'mobile/android/app/build/outputs/apk/debug/app-debug.apk' -Destination $apk
           & "$sdk/build-tools/35.0.0/apksigner.bat" verify --print-certs $apk
           if ($LASTEXITCODE -ne 0) { throw 'Signature verification failed' }
           & "$sdk/build-tools/35.0.0/zipalign.exe" -c -P 16 4 $apk
           if ($LASTEXITCODE -ne 0) { throw 'APK alignment failed' }
           $badging = & "$sdk/build-tools/35.0.0/aapt2.exe" dump badging $apk
-          if ($LASTEXITCODE -ne 0 -or ($badging -join [char]10) -notmatch "versionCode='7'" -or ($badging -join [char]10) -notmatch "versionName='0.6.1-studio'") { throw 'Wrong Android version' }
+          if ($LASTEXITCODE -ne 0 -or ($badging -join [char]10) -notmatch "versionCode='8'" -or ($badging -join [char]10) -notmatch "versionName='0.7.0-six-stems'") { throw 'Wrong Android version' }
           Add-Type -AssemblyName System.IO.Compression.FileSystem
           $archive = [IO.Compression.ZipFile]::OpenRead($apk)
           try {
@@ -113,6 +114,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
   publish:
+    if: github.ref_type == 'tag' && github.ref_name == 'android-v0.7.0-beta'
     needs: apk
     runs-on: ubuntu-latest
     permissions:
@@ -133,6 +135,6 @@ jobs:
           cd dist
           sha256sum -c SHA256SUMS.txt
           gh release create "$TAG" --verify-tag --prerelease --latest=false \
-            --title "Track Separator Android 0.6.1 Studio Beta" \
-            --notes "Android 14+. Interfaz de mezcla simplificada, HTDemucs y Whisper incluidos. Separación experimental con diagnóstico opcional. Compilación CI firmada con certificado debug diferente del APK privado: no puede actualizar esa instalación sin desinstalarla primero. No se ha validado captura/inferencia en un Android físico; la reproducción original puede seguir sonando." \
-            TrackSeparator-Android-0.6.1-studio.apk SHA256SUMS.txt
+            --title "Track Separator Android 0.7.0 Six Stems Beta" \
+            --notes "Android 14+. Modo opcional HTDemucs 6s con guitarra y piano, pesos de seis pistas descargados solo al activarlo. El modo original de cuatro pistas y Whisper siguen incluidos. Separación experimental con diagnóstico opcional. Compilación CI firmada con certificado debug diferente del APK privado: no puede actualizar esa instalación sin desinstalarla primero. No se ha validado captura/inferencia en un Android físico; la reproducción original puede seguir sonando." \
+            TrackSeparator-Android-0.7.0-six-stems.apk SHA256SUMS.txt

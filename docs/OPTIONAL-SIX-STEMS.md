@@ -17,6 +17,8 @@ el enrutamiento, la letra o los acordes. El audio debe ser propio o autorizado.
   `37f766646feb272ab022d83f054f0d395f7326915b3edd72535adb7c432aba13`,
   [publicación fijada](https://huggingface.co/thepatch/htdemucs-GGUF/tree/2108da44a1102a16b96046977fd4c079435a072c).
   Los pesos son modelos, no canciones; no se versionan binarios grandes en Git.
+  El adaptador independiente de iOS usa la exportación ONNX AudioWeb 3,9 s
+  del mismo modelo (véase [ficha y hash](../mobile/ios/StemEngine/README.md)).
 - **iOS:** la integración del motor no convierte la prueba de captura en un
   producto de streaming: no hay una ruta pública verificada para reemplazar
   audio arbitrario de otras apps. La validación del motor debe usar una señal
@@ -38,3 +40,10 @@ el enrutamiento, la letra o los acordes. El audio debe ser propio o autorizado.
 
 La prueba sintética valida formatos, estados y cómputo. No demuestra fidelidad
 musical, separación perfecta ni compatibilidad de captura de una fuente.
+
+## Evidencia de la rama experimental
+
+- macOS / worker común: salida PCM de cuatro pistas no unitaria idéntica byte por byte al worker anterior, y seis pistas probadas con pesos reales, señal sintética, mezcla unitaria, mute, guitarra/piano independientes y guía vocal. La preprueba de RTF impide iniciar captura con el modo nuevo si no sostiene el tiempo real.
+- Windows: cinco comprobaciones de sesión/controles y dos de karaoke, más prueba nativa real del protocolo de seis y cuatro fuentes en host Linux. El instalador requiere su CI en Windows.
+- Android: compilación Java contra SDK 35, 37 comprobaciones JVM, prueba JNI con los dos GGUF verificados y compilación NDK para ARM64 y x86_64. Rendimiento, permisos y escucha en dispositivo físico pendientes.
+- iOS: CMake Release con ONNX Runtime 1.23.2 e inferencia sintética real, seis salidas finitas y validación de formato; no integrado en el flujo de captura de otras apps. Compilación Xcode y prueba física pendientes.
