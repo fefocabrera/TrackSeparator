@@ -18,9 +18,11 @@ final class NeuralLive implements AutoCloseable {
     private volatile double rtf;
     private final java.util.concurrent.atomic.AtomicLong outputDrops = new java.util.concurrent.atomic.AtomicLong();
     private final int seconds;
+    private final StemMode mode;
 
-    NeuralLive(Context context, int seconds) {
+    NeuralLive(Context context, int seconds, StemMode mode) {
         this.seconds = seconds;
+        this.mode = mode;
         input = new NeuralWindows(96000 * seconds);
         compute = new Thread(() -> infer(context.getApplicationContext()), "htdemucs-inference");
         player = new Thread(this::play, "htdemucs-playback");
@@ -35,10 +37,10 @@ final class NeuralLive implements AutoCloseable {
         long handle = 0;
         boolean locked = false;
         try {
-            CaptureService.neuralStatus = "Preparando modelo incluido…";
+            CaptureService.neuralStatus = "Preparando HTDemucs · " + mode.title + "…";
             NeuralEngine.MODEL_LOCK.lockInterruptibly();
             locked = true;
-            handle = NeuralEngine.open(BundledModel.prepare(context));
+            handle = NeuralEngine.open(BundledModel.prepare(context, mode), mode.count);
             while (!stopped) {
                 NeuralWindows.Window window = input.take();
                 processing = true;
@@ -61,7 +63,7 @@ final class NeuralLive implements AutoCloseable {
         if (failed || stopped) return;
         long dropped = input.dropped.get() + outputDrops.get();
         CaptureService.neuralStatus = String.format(Locale.US,
-                "HTDemucs experimental · RTF %.2f · ventanas omitidas %d%s", rtf, dropped,
+                "HTDemucs experimental · %s · RTF %.2f · ventanas omitidas %d%s", mode.title, rtf, dropped,
                 rtf >= 1 || dropped > 0 ? " · no continuo" : " · continuidad por validar");
     }
     private void play() {
@@ -73,17 +75,13 @@ final class NeuralLive implements AutoCloseable {
                 if (stopped) break;
                 playing = true;
                 CaptureService.neuralDelay = "Retraso al iniciar ventana: " + (SystemClock.elapsedRealtime() - result.firstMs) + " ms";
-                int length = result.stems.length / 4;
+                int length = mode.length(result.stems);
                 short[] pcm = new short[4096];
                 track.play();
                 for (int offset = 0; !stopped && offset < length;) {
                     int count = Math.min(pcm.length, length - offset);
                     boolean[] active = CaptureService.stems;
-                    for (int i = 0; i < count; i++) {
-                        float value = 0;
-                        for (int stem = 0; stem < 4; stem++) if (active[stem]) value += result.stems[stem * length + offset + i];
-                        pcm[i] = (short)Math.max(-32768, Math.min(32767, Math.round(value * 32768)));
-                    }
+                    mode.mix(result.stems, active, length, offset, pcm, count);
                     int written = track.write(pcm, 0, count, AudioTrack.WRITE_BLOCKING);
                     if (written <= 0) throw new IllegalStateException("Salida no disponible");
                     offset += written;

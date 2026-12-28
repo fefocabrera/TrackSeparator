@@ -37,7 +37,14 @@ public final class ProbeActivity extends Activity {
     private TextView mixState;
     private TextView guidance;
     private Spinner language;
-    private final Button[] stemButtons = new Button[4];
+    private final Button[] stemButtons = new Button[StemMode.NAMES.length];
+    private final View[] stemRows = new View[StemMode.NAMES.length];
+    private Button modelChoice;
+    private TextView modelStatus;
+    private final java.util.concurrent.ExecutorService modelWorker = java.util.concurrent.Executors.newSingleThreadExecutor();
+    private boolean modelPreparing;
+    private boolean destroyed;
+    private StemMode lastStemMode;
     private boolean requesting;
     private boolean syncingNeural;
     private boolean lastStemAvailable;
@@ -45,8 +52,8 @@ public final class ProbeActivity extends Activity {
     private boolean preferNeural = true;
     private static final int BG = 0xff151312, PANEL = 0xff211e1c,
             TEXT = 0xfff5f0ec, MUTED = 0xffbcb2ac, ACCENT = 0xffe3a171, BORDER = 0xff423a35;
-    private static final String[] STEM_NAMES = {"Bajo", "Voz", "Otros", "Batería"};
-    private static final int[] STEM_ACCENTS = {0xffcd997b, 0xffe3a171, 0xffb8a298, 0xffd4895d};
+    private static final String[] STEM_NAMES = StemMode.NAMES;
+    private static final int[] STEM_ACCENTS = {0xffcd997b, 0xffe3a171, 0xffb8a298, 0xffd4895d, 0xffd6a287, 0xffc79172};
     private static final int OPEN_LRC = 3;
     private final Runnable refresh = new Runnable() {
         @Override public void run() {
@@ -64,6 +71,8 @@ public final class ProbeActivity extends Activity {
         preferNeural = getPreferences(MODE_PRIVATE).getBoolean("neural", true);
         if (!CaptureService.running) {
             CaptureService.neuralEnabled = preferNeural && NeuralEngine.AVAILABLE;
+            CaptureService.stemMode = getPreferences(MODE_PRIVATE).getBoolean("sixStems", false)
+                    && BundledModel.sixPresent(this) ? StemMode.SIX : StemMode.FOUR;
             CaptureService.guideLanguage = getPreferences(MODE_PRIVATE).getString("language", null);
         }
 
@@ -99,7 +108,7 @@ public final class ProbeActivity extends Activity {
                 stopService(new Intent(this, CaptureService.class));
                 return;
             }
-            if (requesting || neural.busy()) return;
+            if (requesting || neural.busy() || modelPreparing) return;
             requesting = true;
             renderState();
             if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
@@ -112,8 +121,8 @@ public final class ProbeActivity extends Activity {
         section(mixer, "PISTAS");
         mixState = label(mixer, "", 13, MUTED);
         // The current engine supports mute/unmute rather than independent gain.
-        // Keep four large, accessible mute controls instead of misleading faders.
-        int[] order = {1, 3, 0, 2};
+        // Four remains the default; extra controls appear only for the six-source model.
+        int[] order = {1, 3, 0, 4, 5, 2};
         for (int index : order) {
             LinearLayout row = new LinearLayout(this);
             row.setOrientation(LinearLayout.HORIZONTAL);
@@ -142,12 +151,13 @@ public final class ProbeActivity extends Activity {
                 renderStems();
             });
             stemButtons[index] = toggle;
+            stemRows[index] = row;
             row.addView(toggle, new LinearLayout.LayoutParams(dp(116), dp(48)));
             mixer.addView(row, new LinearLayout.LayoutParams(-1, -2));
         }
         Button reset = actionButton(mixer, "Restaurar pistas", false);
         reset.setOnClickListener(v -> {
-            CaptureService.stems = new boolean[]{true, true, true, true};
+            CaptureService.stems = StemMode.allActive();
             renderStems();
         });
 
@@ -185,6 +195,10 @@ public final class ProbeActivity extends Activity {
             renderStems();
         });
         advanced.addView(useNeural);
+        modelChoice = actionButton(advanced, "", false);
+        modelChoice.setOnClickListener(v -> chooseModel());
+        modelStatus = label(advanced, "", 12, MUTED);
+        modelStatus.setText("Cuatro pistas es el modo original. Seis añade guitarra y piano.");
         Spinner windows = new Spinner(this);
         windows.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item,
                 new String[]{"Ventana 2 s", "Ventana 4 s", "Ventana 6 s"}));
@@ -225,7 +239,9 @@ public final class ProbeActivity extends Activity {
                 : "Reproducí una fuente que permita la captura. Si no hay señal, probá otra fuente autorizada.")
                 : "Iniciá la mezcla y reproducí audio en una app compatible.");
         updateText(start, running ? "Detener mezcla" : requesting ? "Conectando…" : "Iniciar mezcla");
-        start.setEnabled(running || (!requesting && !neural.busy() && !"Iniciando captura…".equals(CaptureService.status)));
+        start.setEnabled(running || (!requesting && !neural.busy() && !modelPreparing && !"Iniciando captura…".equals(CaptureService.status)));
+        updateText(modelChoice, "Modelo: " + CaptureService.stemMode.title + " · Cambiar");
+        modelChoice.setEnabled(NeuralEngine.AVAILABLE && !modelSelectionBusy() && !neural.busy());
         updateText(mixState, StudioState.mixText(neuralSelected, running, CaptureService.monitor,
                 CaptureService.neuralStatus));
         if (useNeural.isChecked() != neuralSelected) {
@@ -253,13 +269,16 @@ public final class ProbeActivity extends Activity {
 
     private void renderStems() {
         boolean available = CaptureService.neuralEnabled && NeuralEngine.AVAILABLE;
+        StemMode mode = CaptureService.stemMode;
         boolean[] snapshot = CaptureService.stems;
-        if (lastStemAvailable == available && java.util.Arrays.equals(lastStems, snapshot)) return;
+        if (lastStemMode == mode && lastStemAvailable == available && java.util.Arrays.equals(lastStems, snapshot)) return;
+        lastStemMode = mode;
         lastStemAvailable = available;
         lastStems = snapshot.clone();
         for (int index = 0; index < stemButtons.length; index++) {
             Button button = stemButtons[index];
             if (button == null) continue;
+            stemRows[index].setVisibility(index < mode.count ? View.VISIBLE : View.GONE);
             boolean active = snapshot[index];
             button.setText(active ? "Activa" : "Silenciada");
             button.setEnabled(available);
@@ -267,6 +286,57 @@ public final class ProbeActivity extends Activity {
             button.setBackground(background(active ? STEM_ACCENTS[index] : BG, BORDER, 8));
             button.setContentDescription(STEM_NAMES[index] + (active ? ", activa. Silenciar" : ", silenciada. Activar"));
         }
+    }
+
+    boolean modelSelectionBusy() {
+        return modelPreparing || requesting || CaptureService.running
+                || "Iniciando captura…".equals(CaptureService.status);
+    }
+
+    private void chooseModel() {
+        if (modelSelectionBusy() || neural.busy() || !NeuralEngine.AVAILABLE) return;
+        if (CaptureService.stemMode == StemMode.SIX) {
+            applyStemMode(StemMode.FOUR);
+            modelStatus.setText("Cuatro pistas: motor original restaurado.");
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("Activar seis pistas")
+                .setMessage("Guitarra y piano se separan de Otros. Se descargan solo los pesos del modelo (74 MB) una vez, se comprueba su integridad y se guardan en el teléfono. El audio se sigue procesando localmente. Podés volver al modo de cuatro pistas cuando quieras.")
+                .setNegativeButton("Cancelar", null)
+                .setPositiveButton("Preparar modelo", (dialog, which) -> prepareSix())
+                .show();
+    }
+
+    private void prepareSix() {
+        if (modelSelectionBusy() || neural.busy() || destroyed) return;
+        modelPreparing = true;
+        modelStatus.setText("Preparando y verificando pesos de seis pistas…");
+        renderState();
+        modelWorker.submit(() -> {
+            String error = null;
+            try { BundledModel.installSix(getApplicationContext()); }
+            catch (Exception failed) { error = "No se pudo preparar el modelo. Revisá conexión/espacio y reintentá."; }
+            String failure = error;
+            runOnUiThread(() -> {
+                if (destroyed || isFinishing()) return;
+                modelPreparing = false;
+                if (failure == null) {
+                    applyStemMode(StemMode.SIX);
+                    modelStatus.setText("Seis pistas listas. Guitarra y piano independientes.");
+                } else {
+                    modelStatus.setText(failure + " Se mantiene el modo original.");
+                }
+                renderState();
+            });
+        });
+    }
+
+    private void applyStemMode(StemMode mode) {
+        CaptureService.stemMode = mode;
+        CaptureService.stems = StemMode.allActive();
+        getPreferences(MODE_PRIVATE).edit().putBoolean("sixStems", mode == StemMode.SIX).apply();
+        renderState();
     }
 
     private void addLanguage(LinearLayout layout) {
@@ -488,7 +558,7 @@ public final class ProbeActivity extends Activity {
         CaptureService.neuralEnabled = preferNeural && NeuralEngine.AVAILABLE;
         CaptureService.monitor = CaptureService.neuralEnabled || CaptureService.mode != LiveMix.DIRECT;
         CaptureService.status = "Iniciando captura…";
-        CaptureService.neuralStatus = "Preparando modelo incluido…";
+        CaptureService.neuralStatus = "Preparando HTDemucs · " + CaptureService.stemMode.title + "…";
         Intent service = new Intent(this, CaptureService.class).putExtra("consent", data);
         try {
             startForegroundService(service);
@@ -501,7 +571,12 @@ public final class ProbeActivity extends Activity {
         }
     }
 
-    @Override protected void onDestroy() { neural.close(); super.onDestroy(); }
+    @Override protected void onDestroy() {
+        destroyed = true;
+        modelWorker.shutdownNow();
+        neural.close();
+        super.onDestroy();
+    }
     @Override protected void onStart() { super.onStart(); handler.post(refresh); }
     @Override protected void onStop() { handler.removeCallbacks(refresh); super.onStop(); }
 }

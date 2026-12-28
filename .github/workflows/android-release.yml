@@ -48,7 +48,7 @@ jobs:
           $source = 'mobile/android/app/src/main/java/com/trackseparator/probe'
           $testClasses = Join-Path $env:RUNNER_TEMP 'neural-tests'
           New-Item -ItemType Directory -Path $testClasses -Force | Out-Null
-          javac -encoding UTF-8 -cp "$env:ANDROID_HOME/platforms/android-35/android.jar" -d "$testClasses" "$source/NeuralEngine.java" "$source/NeuralWindows.java" mobile/android/neural/tests/NeuralWavCheck.java mobile/android/neural/tests/NeuralWindowsCheck.java "$source/StudioState.java" mobile/android/neural/tests/StudioStateCheck.java
+          javac -encoding UTF-8 -cp "$env:ANDROID_HOME/platforms/android-35/android.jar" -d "$testClasses" "$source/NeuralEngine.java" "$source/NeuralWindows.java" mobile/android/neural/tests/NeuralWavCheck.java mobile/android/neural/tests/NeuralWindowsCheck.java "$source/StudioState.java" mobile/android/neural/tests/StudioStateCheck.java "$source/StemMode.java" "$source/ModelWeights.java" mobile/android/neural/tests/StemModeCheck.java mobile/android/neural/tests/ModelWeightsCheck.java
           if ($LASTEXITCODE -ne 0) { throw 'Test compilation failed' }
           java -cp "$testClasses" com.trackseparator.probe.NeuralWavCheck
           if ($LASTEXITCODE -ne 0) { throw 'PCM test failed' }
@@ -56,6 +56,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Queue test failed' }
           java -cp "$testClasses" com.trackseparator.probe.StudioStateCheck
           if ($LASTEXITCODE -ne 0) { throw 'Studio state test failed' }
+          java -cp "$testClasses" com.trackseparator.probe.StemModeCheck
+          if ($LASTEXITCODE -ne 0) { throw 'Stem mode test failed' }
+          java -cp "$testClasses" com.trackseparator.probe.ModelWeightsCheck
+          if ($LASTEXITCODE -ne 0) { throw 'Weights cache test failed' }
       - name: Build APK and verify assets, signature and alignment
         shell: pwsh
         run: |

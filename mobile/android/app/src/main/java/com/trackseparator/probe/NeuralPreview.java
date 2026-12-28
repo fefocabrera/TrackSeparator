@@ -26,7 +26,7 @@ final class NeuralPreview implements AutoCloseable {
         model = new File(activity.getFilesDir(), "htdemucs-42M-v1.0-F16.gguf");
         status = new TextView(activity);
         status.setTextColor(0xffe3a171);
-        status.setText(NeuralEngine.AVAILABLE ? "HTDemucs · pesos incluidos, prueba local" : "HTDemucs no incluido en este APK");
+        status.setText(NeuralEngine.AVAILABLE ? "HTDemucs · prueba local del modelo seleccionado" : "HTDemucs no incluido en este APK");
         layout.addView(status);
         if (NeuralEngine.AVAILABLE) {
             button(layout, "Probar HTDemucs con señal sintética", this::synthetic);
@@ -38,8 +38,9 @@ final class NeuralPreview implements AutoCloseable {
 
     boolean busy() { return busy; }
     private void synthetic() {
-        if (busy || CaptureService.running) { status.setText("Detené captura antes de probar"); return; }
-        submit("Probando modelo incluido con tono sintético…", () -> {
+        if (busy || CaptureService.running || activity.modelSelectionBusy()) { status.setText("Detené captura o esperá la preparación del modelo"); return; }
+        StemMode mode = CaptureService.stemMode;
+        submit("Probando HTDemucs · " + mode.title + " con tono sintético…", () -> {
             short[] signal = new short[96000];
             for (int i = 0; i < signal.length; i += 2) {
                 double time = i / 96000.0;
@@ -47,9 +48,9 @@ final class NeuralPreview implements AutoCloseable {
                 signal[i+1] = (short)(4000 * Math.sin(2 * Math.PI * 330 * time));
             }
             long start = android.os.SystemClock.elapsedRealtime();
-            float[] separated = NeuralEngine.separate(BundledModel.prepare(activity), signal);
+            float[] separated = NeuralEngine.separate(BundledModel.prepare(activity, mode), mode, signal);
             long elapsed = android.os.SystemClock.elapsedRealtime() - start;
-            done("Prueba sintética OK: " + elapsed + " ms para 1 s; incluye carga", () -> chooseMix(separated));
+            done("Prueba sintética OK: " + elapsed + " ms para 1 s; incluye carga", () -> chooseMix(separated, mode));
         });
     }
     private void button(LinearLayout layout, String title, Runnable action) {
@@ -59,29 +60,32 @@ final class NeuralPreview implements AutoCloseable {
         layout.addView(button);
     }
     private void pick(int request, String type) {
-        if (busy || CaptureService.running) { status.setText("Detené la captura antes de abrir un archivo"); return; }
+        if (busy || CaptureService.running || activity.modelSelectionBusy()) { status.setText("Detené captura o esperá la preparación del modelo"); return; }
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT).setType(type).addCategory(Intent.CATEGORY_OPENABLE);
         activity.startActivityForResult(intent, request);
     }
 
     boolean onResult(int request, int result, Intent data) {
         if (request != MODEL && request != WAV) return false;
-        if (result != Activity.RESULT_OK || data == null || data.getData() == null || busy || closed) return true;
+        if (result != Activity.RESULT_OK || data == null || data.getData() == null || busy || closed || activity.modelSelectionBusy()) return true;
         Uri uri = data.getData();
         if (request == MODEL) submit("Verificando pesos locales…", () -> {
             importModel(uri);
             done("Pesos HTDemucs verificados", null);
         });
-        else submit("Separando localmente…", () -> {
-            short[] pcm = NeuralEngine.readWav(activity.getContentResolver().openInputStream(uri));
-            long start = android.os.SystemClock.elapsedRealtime();
-            float[] separated = NeuralEngine.separate(BundledModel.prepare(activity), pcm);
-            long elapsed = android.os.SystemClock.elapsedRealtime() - start;
-            double seconds = pcm.length / 96000.0;
-            double rtf = elapsed / (1000.0 * seconds);
-            String measurement = String.format(java.util.Locale.US, "HTDemucs: %.1f s para %.1f s de audio (RTF %.2f)", elapsed / 1000.0, seconds, rtf);
-            done(measurement, () -> chooseMix(separated));
-        });
+        else {
+            StemMode mode = CaptureService.stemMode;
+            submit("Separando localmente · " + mode.title + "…", () -> {
+                short[] pcm = NeuralEngine.readWav(activity.getContentResolver().openInputStream(uri));
+                long start = android.os.SystemClock.elapsedRealtime();
+                float[] separated = NeuralEngine.separate(BundledModel.prepare(activity, mode), mode, pcm);
+                long elapsed = android.os.SystemClock.elapsedRealtime() - start;
+                double seconds = pcm.length / 96000.0;
+                double rtf = elapsed / (1000.0 * seconds);
+                String measurement = String.format(java.util.Locale.US, "HTDemucs: %.1f s para %.1f s de audio (RTF %.2f)", elapsed / 1000.0, seconds, rtf);
+                done(measurement, () -> chooseMix(separated, mode));
+            });
+        }
         return true;
     }
 
@@ -108,17 +112,17 @@ final class NeuralPreview implements AutoCloseable {
         } finally { temp.delete(); }
     }
 
-    private void chooseMix(float[] stems) {
-        boolean[] selected = {true, true, true, true};
-        AlertDialog dialog = new AlertDialog.Builder(activity).setTitle("Pistas HTDemucs")
-                .setMultiChoiceItems(new String[]{"Bajo", "Voz", "Otros", "Batería"}, selected,
+    private void chooseMix(float[] stems, StemMode mode) {
+        boolean[] selected = java.util.Arrays.copyOf(StemMode.allActive(), mode.count);
+        AlertDialog dialog = new AlertDialog.Builder(activity).setTitle("HTDemucs · " + mode.title)
+                .setMultiChoiceItems(mode.labels(), selected,
                         (d, index, checked) -> selected[index] = checked)
                 .setPositiveButton("Escuchar", null).setNegativeButton("Cerrar", null).create();
         dialog.setOnShowListener(unused -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
-            if (busy || CaptureService.running) return;
+            if (busy || CaptureService.running || activity.modelSelectionBusy()) return;
             boolean[] snapshot = selected.clone();
             submit("Reproduciendo mezcla local…", () -> {
-                NeuralEngine.play(stems, snapshot);
+                NeuralEngine.play(stems, mode, snapshot);
                 done("Mezcla local terminada", null);
             });
         }));
