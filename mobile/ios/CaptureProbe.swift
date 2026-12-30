@@ -18,7 +18,7 @@ struct CaptureProbe: App {
                 Text("TRACK SEPARATOR").font(.caption.monospaced().weight(.semibold))
                     .foregroundStyle(Color.orange)
                 Text("Audio del dispositivo").font(.largeTitle.bold())
-                Text("Prueba 0.11 · iOS 27").foregroundStyle(.secondary)
+                Text("Prueba 0.12 · iOS 27").foregroundStyle(.secondary)
                 Button("Probar audio web en vivo") { webTrial = true }
                     .buttonStyle(.bordered)
                     .disabled(probe.active || probe.requesting || probe.monitoring)
@@ -42,7 +42,13 @@ struct CaptureProbe: App {
                     ForEach(Trial.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }.pickerStyle(.menu).disabled(probe.monitoring || probe.requesting || probe.active && probe.mode == .bluetoothFirst)
                 Text(probe.mode.help).font(.footnote)
-                if probe.mode.usesVoice {
+                if !probe.routeReport.isEmpty {
+                    Text(probe.routeReport).font(.caption.monospacedDigit()).textSelection(.enabled)
+                    ShareLink(item: probe.routeReport + "\n" + probe.measurement) {
+                        Label("Compartir diagnóstico", systemImage: "square.and.arrow.up")
+                    }
+                }
+                if probe.mode.usesVoice || probe.mode.musicCopy {
                     Picker("Retardo agregado", selection: $probe.addDelay) {
                         Text("Mínimo").tag(false)
                         Text("Con eco").tag(true)
@@ -59,7 +65,7 @@ struct CaptureProbe: App {
                 }
                 Text(probe.measurement).font(.caption.monospacedDigit())
                 if probe.mode != .bluetoothFirst {
-                Button(probe.monitoring ? "Apagar copia de prueba" : (probe.mode.usesBluetooth ? "Probar tono Bluetooth" : "Escuchar copia de prueba")) {
+                Button(probe.monitoring ? "Apagar copia de prueba" : (probe.mode.usesBluetooth || probe.mode == .stereoTest ? "Probar tono Bluetooth" : "Escuchar copia de prueba")) {
                     probe.toggleMonitor()
                 }.buttonStyle(.bordered).disabled(!probe.captureReady || probe.requesting)
                 }
@@ -78,6 +84,9 @@ struct CaptureProbe: App {
 }
 
 private enum Trial: String, CaseIterable {
+    case stereoTest = "Bluetooth musical · izquierda y derecha"
+    case music = "Bluetooth musical · copia"
+    case musicDuck = "Bluetooth musical · original atenuado"
     case normal = "Normal"
     case duck = "Atenuación estándar"
     case voice = "Atenuación máxima"
@@ -88,10 +97,14 @@ private enum Trial: String, CaseIterable {
     case exclusive = "Exclusiva"
 
     var usesBluetooth: Bool { self == .bluetooth || self == .bluetoothDuck || self == .bluetoothFirst }
+    var musicCopy: Bool { self == .music || self == .musicDuck }
+    var musical: Bool { musicCopy || self == .stereoTest }
     var usesVoice: Bool { self == .voice || self == .split }
 
     var help: String {
         switch self {
+        case .stereoTest: return "Elegí Bluetooth en el Centro de control. El tono alterna izquierda y derecha cada segundo. Comprobá dónde suena el original."
+        case .music, .musicDuck: return "Usa la salida musical del sistema durante 8 s. Probá la copia en cero y luego al 50 %. Si el perfil cambia a manos libres o mono se interrumpe la prueba."
         case .normal: return "Referencia con la música original y la copia."
         case .duck: return "iOS baja las otras apps temporalmente."
         case .voice: return "Requiere permiso de micrófono para el modo de voz. La entrada se silencia y no se mezcla. Puede cambiar la salida de audio."
@@ -115,12 +128,13 @@ private final class Probe: NSObject, ObservableObject {
     @Published var reduceCenter = false
     @Published var copyVolume = 0.5 {
         didSet {
-            guard monitoring, mode.usesVoice, let meter else { return }
+            guard monitoring, mode.usesVoice || mode.musicCopy, let meter else { return }
             let volume = 0.35 * Float(copyVolume)
             meter.queue.async { meter.setVolume(volume) }
         }
     }
-    @Published var mode = Trial.normal
+    @Published var mode = Trial.stereoTest
+    @Published var routeReport = ""
     @Published var requesting = false
     @Published var measurement = ""
     private var bluetoothPlayer: AVAudioPlayer?
@@ -136,6 +150,8 @@ private final class Probe: NSObject, ObservableObject {
 
     func start() {
         guard !active else { return }
+        measurement = ""
+        routeReport = "Antes de capturar · " + routeDescription()
         if mode == .bluetoothFirst {
             beginTrial()
             guard monitoring else { return }
@@ -174,16 +190,30 @@ private final class Probe: NSObject, ObservableObject {
         } else { beginTrial() }
     }
 
+    private func routeDescription() -> String {
+        let session = AVAudioSession.sharedInstance()
+        let ports = session.currentRoute.outputs.map { $0.portType.rawValue }.joined(separator: ", ")
+        return "\(ports) · \(session.outputNumberOfChannels) canales · \(Int(session.sampleRate)) Hz"
+    }
+
+    private func musicalRoute() -> Bool {
+        let session = AVAudioSession.sharedInstance()
+        let ports = session.currentRoute.outputs
+        return ports.count == 1 && [.bluetoothA2DP, .bluetoothLE].contains(ports[0].portType)
+            && session.outputNumberOfChannels == 2
+    }
+
     private func beginTrial() {
         guard !monitoring, mode == .bluetoothFirst || captureReady else { return }
+        let beforePlayback = routeDescription()
         baseline = lastPeak
         trialLog.notice("Start mode=\(self.mode.rawValue, privacy: .public) baseline=\(self.baseline, privacy: .public)")
         do {
             let session = AVAudioSession.sharedInstance()
             var requestedDucking = false
             switch mode {
-            case .normal: try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
-            case .duck: try session.setCategory(.playback, mode: .default, options: [.duckOthers])
+            case .normal, .music, .stereoTest: try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+            case .duck, .musicDuck: try session.setCategory(.playback, mode: .default, options: [.duckOthers])
             case .voice, .split: try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.mixWithOthers, .defaultToSpeaker])
             case .bluetooth, .bluetoothFirst:
                 try session.setCategory(.multiRoute, mode: .dualRoute, options: [.allowBluetoothHFP, .mixWithOthers])
@@ -201,18 +231,27 @@ private final class Probe: NSObject, ObservableObject {
             }
             if !requestedDucking { try session.setActive(true) }
             monitoring = true
+            routeReport = mode.rawValue + "\nCaptura · " + beforePlayback + "\nReproducción · " + routeDescription()
+            if mode.musical && !musicalRoute() {
+                stopMonitor()
+                monitorStatus = "Se requiere una salida Bluetooth estéreo A2DP o LE. Revisá el Centro de control."
+                return
+            }
             let route = session.currentRoute.outputs.map { $0.portType.rawValue }.joined(separator: ",")
             trialLog.notice("Session active route=\(route, privacy: .public) rate=\(session.sampleRate)")
             let voice = mode.usesVoice
-            let volume = voice ? 0.35 * Float(copyVolume) : 0.65
+            let volume = (voice || mode.musicCopy) ? 0.35 * Float(copyVolume) : 0.65
             let split = mode == .split
-            if mode.usesBluetooth {
+            if mode == .stereoTest {
+                try startStereoTest()
+            } else if mode.usesBluetooth {
                 try startBluetoothTone(session, requestedDucking: requestedDucking)
             } else if let meter {
-                let delayed = !voice || addDelay
-                let filterCenter = voice && reduceCenter
+                let continuous = voice || mode.musicCopy
+                let delayed = !continuous || addDelay
+                let filterCenter = continuous && reduceCenter
                 try meter.queue.sync {
-                    try meter.enableMonitor(voice: voice, split: split, volume: volume,
+                    try meter.enableMonitor(voice: voice, continuous: continuous, split: split, volume: volume,
                                             delayed: delayed, reduceCenter: filterCenter)
                 }
                 monitorStatus = "Preparando copia…"
@@ -230,6 +269,33 @@ private final class Probe: NSObject, ObservableObject {
             stopMonitor()
             monitorStatus = "No se pudo activar la salida: " + error.localizedDescription
         }
+    }
+
+    private var stereoEngine: AVAudioEngine?
+    private var stereoPlayer: AVAudioPlayerNode?
+
+    private func startStereoTest() throws {
+        let engine = AVAudioEngine()
+        let player = AVAudioPlayerNode()
+        let rate = 48000
+        let format = AVAudioFormat(standardFormatWithSampleRate: Double(rate), channels: 2)!
+        let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(rate * 2))!
+        buffer.frameLength = buffer.frameCapacity
+        for frame in 0..<(rate * 2) {
+            let tick = frame % rate
+            let ramp = Double(max(0, min(480, tick, rate / 3 - tick))) / 480
+            let tone = Float(0.08 * ramp * sin(2 * Double.pi * 550 * Double(tick) / Double(rate)))
+            buffer.floatChannelData![0][frame] = frame < rate ? tone : 0
+            buffer.floatChannelData![1][frame] = frame >= rate ? tone : 0
+        }
+        engine.attach(player)
+        engine.connect(player, to: engine.mainMixerNode, format: format)
+        try engine.start()
+        stereoEngine = engine
+        stereoPlayer = player
+        player.scheduleBuffer(buffer, at: nil, options: .loops)
+        player.play()
+        monitorStatus = "Tono alternado · primero izquierda, después derecha"
     }
 
     private func startBluetoothTone(_ session: AVAudioSession, requestedDucking: Bool) throws {
@@ -284,6 +350,10 @@ private final class Probe: NSObject, ObservableObject {
     }
 
     private func stopMonitor() {
+        stereoPlayer?.stop()
+        stereoEngine?.stop()
+        stereoPlayer = nil
+        stereoEngine = nil
         bluetoothPlayer?.stop()
         bluetoothPlayer = nil
         timeout?.invalidate()
@@ -357,7 +427,13 @@ private final class Probe: NSObject, ObservableObject {
     private func refresh() {
         guard let meter else { return }
         let sample = meter.read()
-        if monitoring && !mode.usesBluetooth { monitorStatus = sample.2 }
+        if monitoring && mode.musical && !musicalRoute() {
+            routeReport += "\nCambio de salida · " + routeDescription()
+            stopMonitor()
+            monitorStatus = "Prueba detenida por cambio de salida."
+            return
+        }
+        if monitoring && !mode.usesBluetooth && mode != .stereoTest { monitorStatus = sample.2 }
         lastPeak = sample.3 == 0 ? "sin bloques" : String(format: "%.1f dBFS", 20 * log10(max(0.000001, sample.0)))
         if monitoring {
             trialLog.notice("Capture blocks=\(sample.3) peak=\(self.lastPeak, privacy: .public) playback=\(sample.2, privacy: .public)")
@@ -394,8 +470,8 @@ private final class Meter: NSObject, SCStreamOutput {
         monitor?.setVolume(volume)
     }
 
-    func enableMonitor(voice: Bool, split: Bool, volume: Float, delayed: Bool, reduceCenter: Bool) throws {
-        let output = PlaybackMonitor(queue: queue, continuous: voice, split: split, volume: volume, delayed: delayed, reduceCenter: reduceCenter)
+    func enableMonitor(voice: Bool, continuous: Bool, split: Bool, volume: Float, delayed: Bool, reduceCenter: Bool) throws {
+        let output = PlaybackMonitor(queue: queue, continuous: continuous, split: split, volume: volume, delayed: delayed, reduceCenter: reduceCenter)
         if voice { try output.configureVoice(split: split) }
         monitor = output
     }
@@ -581,9 +657,9 @@ private final class PlaybackMonitor {
                 output[channel][frame] = sample * gain
             }
             if reduceCenter && outputChannels == 2 {
-                let side = (output[0][frame] - output[1][frame]) * 0.5
-                output[0][frame] = side
-                output[1][frame] = side
+                let center = (output[0][frame] + output[1][frame]) * 0.4
+                output[0][frame] -= center
+                output[1][frame] -= center
             }
         }
         testFrame = (testFrame + frames) % (2 * pulse)
